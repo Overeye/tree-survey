@@ -125,3 +125,11 @@ textarea.box{resize:none;line-height:1.35}
   #print .job img{width:60mm;height:60mm;object-fit:cover}
   #print .small{font-size:8.5pt;color:#333}
 }
+
+/* home screen */
+.who{display:flex;align-items:center;gap:8px;border:1px solid var(--line);background:#fff;border-radius:24px;padding:4px 12px 4px 4px;min-height:44px;font-weight:600;font-size:14px}
+.who .av{width:34px;height:34px;border-radius:50%;background:var(--green);color:#fff;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700}
+.sect{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
+.sect h2{margin:0;font-size:14px;font-weight:700;color:var(--mute);text-transform:uppercase;letter-spacing:.04em}
+.item.sv{flex-direction:row;align-items:center;gap:10px;padding:14px}
+.chev{font-size:26px;color:var(--mute);flex:none;line-height:1}

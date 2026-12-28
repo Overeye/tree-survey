@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = 5; // keep in step with VERSION in sw.js
+const APP_VERSION = 6; // keep in step with VERSION in sw.js
 /* Tree Survey: first test version. Everything is stored on the phone (IndexedDB). No server. */
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -171,14 +171,25 @@ async function mapStatus() {
 }
 const fmtWhen = t => { const d = new Date(t), same = d.toDateString() === new Date().toDateString(); return (same ? 'today' : d.toLocaleDateString('en-GB')) + ' at ' + d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }); };
 function renderHome() {
-  $('#head').innerHTML = '<h1>Tree Survey</h1>';
-  const st = S.store ? `<p class="muted" style="margin:0;font-size:14px">Using ${mb(S.store.used)} of about ${mb(S.store.quota)} on this phone.${S.store.persisted ? '' : ' Add this app to your home screen so the phone keeps its data.'}</p>` : '';
-  $('#page').innerHTML = `<button class="item" data-act="profile"><b>${S.profile ? esc(S.profile.name || 'My details') : 'Add your details'}</b><span class="muted">${S.profile ? esc([S.profile.quals, S.profile.company].filter(Boolean).join(' · ')) + ' · tap to edit' : 'Your name and company go on every report. Enter them once.'}</span></button>
-    <button class="btn pri" data-act="newSurvey">New survey</button>
-    <div class="list">${S.surveys.sort((a, b) => b.created - a.created).map(s => `<button class="item" data-act="open" data-id="${s.id}"><b>${esc(s.site || 'Untitled site')}</b><span class="muted">${esc(s.client || '')} ${esc(s.ref || '')} · ${fmtDate(s.date)}</span></button>`).join('') || '<p class="muted">No surveys on this phone yet.</p>'}</div>
-    ${st}
-    <label class="btn small" style="align-self:flex-start">Restore from a backup file<input type="file" accept=".json,application/json" data-file="restore" hidden></label>
-    <p class="muted" style="margin:0;font-size:13px">App version ${APP_VERSION}${navigator.onLine ? '' : ' · no signal'}</p>`;
+  const p = S.profile, initials = p && p.name ? p.name.trim().split(/\s+/).map(w => w[0]).slice(0, 2).join('').toUpperCase() : '?';
+  $('#head').innerHTML = `<h1>Tree Survey</h1><button class="who" data-act="profile" aria-label="My details"><span class="av">${esc(initials)}</span><span>${p && p.name ? esc(p.name.split(' ')[0]) : 'Add your details'}</span></button>`;
+  const list = S.surveys.sort((a, b) => b.created - a.created);
+  const card = s => { const c = (S.counts || {})[s.id] || { n: 0, w: 0 }; return `<button class="item sv" data-act="open" data-id="${s.id}">
+      <span class="grow" style="display:flex;flex-direction:column;gap:3px"><b style="font-size:17px">${esc(s.site || 'Untitled site')}</b>
+      <span class="muted">${[s.client && 'Client: ' + s.client, s.ref && 'Ref: ' + s.ref].filter(Boolean).map(esc).join(' · ') || 'No client or reference yet'}</span>
+      <span class="muted">${fmtDate(s.date)} · ${c.n} record${c.n === 1 ? '' : 's'}${c.w ? ' · ' + c.w + ' with work' : ''}</span></span><span class="chev">›</span></button>`; };
+  $('#page').innerHTML = `
+    ${p ? '' : '<button class="warnbox" style="text-align:left" data-act="profile"><b style="color:#8F3608">Add your details first</b><span>Your name and company go on every report. Enter them once and they are remembered.</span></button>'}
+    <div class="sect"><h2>Surveys on this phone</h2><span class="muted">${list.length || ''}</span></div>
+    <button class="btn pri" data-act="newSurvey">+ Start a new survey</button>
+    <div class="list">${list.map(card).join('') || '<p class="muted" style="margin:0">None yet. Start a new survey above.</p>'}</div>
+    <div class="sect" style="margin-top:10px"><h2>This phone</h2></div>
+    <div class="card">
+      ${S.store ? `<span>Using ${mb(S.store.used)} of about ${mb(S.store.quota)} of space.</span>` : ''}
+      ${S.store && !S.store.persisted ? '<span class="muted" style="font-size:14px">Tip: add this app to your home screen so the phone keeps its data.</span>' : ''}
+      <label class="btn small" style="align-self:flex-start">Bring back a survey from a backup file<input type="file" accept=".json,application/json" data-file="restore" hidden></label>
+      <span class="muted" style="font-size:13px">App version ${APP_VERSION}${navigator.onLine ? '' : ' · no signal'}</span>
+    </div>`;
 }
 function renderMapOverlay() {
   const r = S.records.find(x => x.id === S.sel);
@@ -357,7 +368,7 @@ async function loadSurvey(id) {
   S.records = (await byIndex('records', 'survey', id)).sort((a, b) => (a.kind === b.kind ? a.num - b.num : a.kind < b.kind ? 1 : -1));
 }
 const ACT = {
-  async home() { S.survey = null; S.sel = null; S.place = null; S.surveys = await getAll('surveys'); await checkStorage(); render(); },
+  async home() { S.survey = null; S.sel = null; S.place = null; S.surveys = await getAll('surveys'); S.counts = {}; for (const r of await getAll('records')) { const c = S.counts[r.surveyId] || (S.counts[r.surveyId] = { n: 0, w: 0 }); c.n++; if (r.work) c.w++; } await checkStorage(); render(); },
   profile() { S.D = { name: '', quals: '', role: '', company: '', phone: '', email: '', ...(S.profile || {}) }; S.form = 'profile'; S.isNew = false; renderForm(); },
   async saveProfile() { S.profile = S.D; localStorage.setItem('profile', JSON.stringify(S.D)); await closeForm(false); toast('Details saved'); if (!S.survey) ACT.home(); },
   newSurvey() { const p = S.profile || {}; S.D = { id: uid(), site: '', address: '', client: '', ref: '', surveyor: [p.name, p.quals].filter(Boolean).join(' '), company: p.company || '', date: today(), created: Date.now() }; S.form = 'survey'; S.isNew = true; S.addr = null; S.delArm = false; renderForm(); },
