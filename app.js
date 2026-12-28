@@ -1,4 +1,5 @@
 'use strict';
+const APP_VERSION = 5; // keep in step with VERSION in sw.js
 /* Tree Survey: first test version. Everything is stored on the phone (IndexedDB). No server. */
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -146,7 +147,7 @@ async function render() {
   const t = S.records.filter(r => r.kind === 'T').length, g = S.records.length - t;
   $('#head').innerHTML = `<button class="link" data-act="home" aria-label="Back to surveys">‹</button>
     <h1 data-act="editSurvey" role="button" title="Edit survey details">${esc(S.survey.site || 'Untitled site')} ✎<small>${t} tree${t === 1 ? '' : 's'} · ${g} group${g === 1 ? '' : 's'} · ${works} with work</small></h1>
-    <span class="pill ${S.store && S.store.low ? 'warn' : ''}">${S.store && S.store.low ? 'Storage low' : 'Saved on phone'}</span>`;
+    ${pillHTML()}`;
   $('#nav').innerHTML = [['map', 'Map'], ['trees', 'Trees'], ['works', 'Works' + (works ? ' · ' + works : '')], ['report', 'Report']]
     .map(([k, n]) => `<button data-act="tab" data-v="${k}" ${S.tab === k ? 'aria-current="page"' : ''}>${n}</button>`).join('');
   if (onMap) { renderMapOverlay(); drawPins(); setTimeout(() => map.invalidateSize(), 0); }
@@ -154,6 +155,21 @@ async function render() {
   else if (S.tab === 'works') renderList(S.records.filter(r => r.work).sort((a, b) => PRIORITIES.indexOf(a.work.priority) - PRIORITIES.indexOf(b.work.priority)), 'No work recorded yet.');
   else renderReportTab();
 }
+function unbacked() { const t = +localStorage.getItem('backup:' + S.survey.id) || 0; return S.records.filter(r => (r.updated || r.created) > t).length; }
+function pillHTML() {
+  const n = unbacked(), low = S.store && S.store.low;
+  const txt = low ? 'Storage low' : !navigator.onLine ? 'No signal · saved' : n ? `Saved · ${n} to back up` : S.records.length ? 'Saved · backed up' : 'Saved on phone';
+  return `<button class="pill ${low || n ? 'warn' : ''}" style="border:0" data-act="tab" data-v="report" aria-label="${txt}. Open status">${txt}</button>`;
+}
+async function mapStatus() {
+  if (!('caches' in window)) return { n: 0, site: false };
+  const c = await caches.open('tiles-v1'), n = (await c.keys()).length;
+  const pts = [...S.records.filter(r => r.lat != null).map(r => [r.lat, r.lng]), ...(S.survey.boundary || [])]; if (S.survey.lat != null) pts.push([S.survey.lat, S.survey.lng]);
+  let site = pts.length > 0;
+  for (const p of pts.slice(0, 60)) { const [x, y] = tileXY(p[0], p[1], 19); if (!(await c.match(tileUrl(19, x, y)))) { site = false; break; } }
+  return { n, site };
+}
+const fmtWhen = t => { const d = new Date(t), same = d.toDateString() === new Date().toDateString(); return (same ? 'today' : d.toLocaleDateString('en-GB')) + ' at ' + d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }); };
 function renderHome() {
   $('#head').innerHTML = '<h1>Tree Survey</h1>';
   const st = S.store ? `<p class="muted" style="margin:0;font-size:14px">Using ${mb(S.store.used)} of about ${mb(S.store.quota)} on this phone.${S.store.persisted ? '' : ' Add this app to your home screen so the phone keeps its data.'}</p>` : '';
@@ -161,7 +177,8 @@ function renderHome() {
     <button class="btn pri" data-act="newSurvey">New survey</button>
     <div class="list">${S.surveys.sort((a, b) => b.created - a.created).map(s => `<button class="item" data-act="open" data-id="${s.id}"><b>${esc(s.site || 'Untitled site')}</b><span class="muted">${esc(s.client || '')} ${esc(s.ref || '')} · ${fmtDate(s.date)}</span></button>`).join('') || '<p class="muted">No surveys on this phone yet.</p>'}</div>
     ${st}
-    <label class="btn small" style="align-self:flex-start">Restore from a backup file<input type="file" accept=".json,application/json" data-file="restore" hidden></label>`;
+    <label class="btn small" style="align-self:flex-start">Restore from a backup file<input type="file" accept=".json,application/json" data-file="restore" hidden></label>
+    <p class="muted" style="margin:0;font-size:13px">App version ${APP_VERSION}${navigator.onLine ? '' : ' · no signal'}</p>`;
 }
 function renderMapOverlay() {
   const r = S.records.find(x => x.id === S.sel);
@@ -197,6 +214,8 @@ async function renderReportTab() {
   const works = S.records.filter(r => r.work);
   const max = Math.max(1, ...PRIORITIES.map(p => works.filter(r => r.work.priority === p).length));
   await checkStorage();
+  const ms = await mapStatus(), nb = unbacked(), lastB = +localStorage.getItem('backup:' + S.survey.id) || 0, offlineReady = !!(navigator.serviceWorker && navigator.serviceWorker.controller);
+  const line = (ok, t) => `<div class="row" style="align-items:flex-start"><b style="flex:none;width:22px;color:${ok ? 'var(--green)' : '#8F3608'}">${ok ? '✓' : '!'}</b><span class="grow">${t}</span></div>`;
   $('#page').innerHTML = `
     <div class="tiles"><div class="tile"><b>${S.records.length}</b><span>records</span></div><div class="tile"><b>${works.length}</b><span>work actions</span></div><div class="tile"><b>${works.filter(r => r.work.priority === 'Urgent').length}</b><span>urgent</span></div></div>
     ${works.length ? `<div class="card"><div class="lab">Work by priority</div>${PRIORITIES.filter(p => works.some(r => r.work.priority === p)).map(p => { const n = works.filter(r => r.work.priority === p).length; return `<div class="bar"><span>${p}</span><div><i style="width:${n / max * 100}%"></i></div><span>${n}</span></div>`; }).join('')}</div>` : ''}
@@ -204,6 +223,13 @@ async function renderReportTab() {
     <button class="btn pri" data-act="report" data-v="full">Create PDF report</button>
     <button class="btn" data-act="report" data-v="jobs">Contractor job sheet</button>
     <p class="muted" style="margin:0;font-size:14px">Both open the print screen. Choose "Save as PDF" as the printer.</p>
+    <div class="card"><div class="lab">Where things stand</div>
+      ${line(true, `${S.records.length} record${S.records.length === 1 ? '' : 's'} and ${photos.length} photo${photos.length === 1 ? '' : 's'} are saved on this phone.`)}
+      ${line(lastB && !nb, lastB ? `Last backup file made ${fmtWhen(lastB)}.${nb ? ` ${nb} record${nb === 1 ? ' has' : 's have'} changed since.` : ' Nothing has changed since.'}` : 'No backup file made yet. The phone holds the only copy.')}
+      ${line(ms.site, ms.site ? 'The map for this site is saved for use without signal.' : 'The map for this site is not fully saved. Go to the map, zoom to the site, then tap the download button below.')}
+      ${line(offlineReady, offlineReady ? 'The app itself opens without signal.' : 'The app is not saved for offline yet. Open it once more while you have signal.')}
+      ${line(navigator.onLine, navigator.onLine ? 'Signal: connected.' : 'No signal. Everything still saves on the phone.')}
+      <span class="muted" style="font-size:14px">Nothing is uploaded anywhere in this test version. A backup file is the only copy off the phone.</span></div>
     <div class="card"><div class="lab">Keep it safe</div>
       <button class="btn small" data-act="backup">Save a backup file (records and photos)</button>
       <button class="btn small" data-act="csv">Download the schedule as a spreadsheet</button>
@@ -448,6 +474,7 @@ const ACT = {
     const photos = await byIndex('photos', 'survey', S.survey.id), out = [];
     for (const p of photos) out.push({ id: p.id, recordId: p.recordId, surveyId: p.surveyId, created: p.created, data: await new Promise(r => { const f = new FileReader(); f.onload = () => r(f.result); f.readAsDataURL(p.blob); }) });
     download(`${(S.survey.ref || S.survey.site || 'survey').replace(/[^\w-]+/g, '_')}_backup_${today()}.json`, new Blob([JSON.stringify({ app: 'treesurvey', v: 1, survey: S.survey, records: S.records, photos: out })], { type: 'application/json' }));
+    localStorage.setItem('backup:' + S.survey.id, Date.now()); render();
     toast('Backup file saved to Downloads. Email it to yourself to be safe.', 5000);
   },
   csv() {
@@ -561,6 +588,11 @@ async function buildReport(kind) {
     document.addEventListener('visibilitychange', () => { if (!document.hidden && !db) openDB().then(d => { db = d; }).catch(console.error); });
     if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.error);
     await ACT.home();
+    const pv = localStorage.getItem('ver');
+    if ((pv && +pv !== APP_VERSION) || (!pv && S.surveys.length)) toast('App updated to version ' + APP_VERSION, 5000);
+    localStorage.setItem('ver', APP_VERSION);
+    window.addEventListener('online', () => { toast('Signal is back'); if (!S.form) render(); });
+    window.addEventListener('offline', () => { toast('No signal. Everything still saves on the phone.', 4000); if (!S.form) render(); });
     const dr = JSON.parse(localStorage.getItem('draft') || 'null');
     if (dr && dr.D && S.surveys.some(x => x.id === dr.D.surveyId)) await ACT.open({ id: dr.D.surveyId });
     else if (!S.profile) ACT.profile();
