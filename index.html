@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="theme-color" content="#17603A">
+<title>Tree Survey</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="vendor/leaflet.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app">
+  <header id="head"></header>
+  <main id="main">
+    <div id="map"></div>
+    <div id="cross" hidden></div>
+    <div id="overlay"></div>
+    <div id="page" hidden></div>
+  </main>
+  <nav id="nav" hidden></nav>
+</div>
+<div id="sheet" hidden></div>
+<div id="toast" hidden></div>
+<div id="print"></div>
+<datalist id="splist"></datalist>
+<script src="vendor/leaflet.js"></script>
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
