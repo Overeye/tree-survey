@@ -24,11 +24,24 @@ function openDB() {
       p.createIndex('record', 'recordId');
       p.createIndex('survey', 'surveyId');
     };
-    r.onsuccess = () => res(r.result);
+    r.onsuccess = () => { const d = r.result; d.onclose = () => { if (db === d) db = null; }; d.onversionchange = () => { d.close(); if (db === d) db = null; }; res(d); };
     r.onerror = () => rej(r.error);
   });
 }
-function tx(store, mode, fn) {
+// Phones (iPhones especially) can drop the database connection when the app goes to the background.
+// So every read and write reconnects and tries once more if the connection has gone.
+async function tx(store, mode, fn) {
+  for (let attempt = 0; ; attempt++) {
+    try { if (!db) db = await openDB(); return await txOnce(store, mode, fn); }
+    catch (e) {
+      const lost = e && (e.name === 'InvalidStateError' || e.name === 'UnknownError' || /clos|connection/i.test(e.message || ''));
+      if (attempt > 0 || !lost) throw e;
+      try { if (db) db.close(); } catch (x) {}
+      db = null;
+    }
+  }
+}
+function txOnce(store, mode, fn) {
   return new Promise((res, rej) => {
     const t = db.transaction(store, mode);
     let out;
@@ -511,6 +524,7 @@ async function buildReport(kind) {
     $('#splist').innerHTML = SPECIES.map(s => `<option value="${esc(s[0])}">${esc(s[1])}</option>`).join('');
     initMap(); startGps();
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && !db) openDB().then(d => { db = d; }).catch(console.error); });
     if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.error);
     await ACT.home();
     if (!S.profile) ACT.profile();
