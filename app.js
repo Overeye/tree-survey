@@ -89,16 +89,23 @@ function setPath(o, p, v) { const ks = p.split('.'); const last = ks.pop(); cons
 const obsText = (r, k) => ((r[k] || []).length ? r[k].join(', ') : OBS[k].none);
 
 /* ---------- map ---------- */
-let map, pins, gpsDot, gpsRing;
+let map, pins, bnd, gpsDot, gpsRing;
 function initMap() {
   map = L.map('map', { zoomControl: false, maxZoom: 22 }).setView([54, -2], 6);
   L.tileLayer(TILE, { maxNativeZoom: 19, maxZoom: 22, crossOrigin: true, attribution: 'Imagery &copy; Esri, Maxar' }).addTo(map);
+  bnd = L.layerGroup().addTo(map);
   pins = L.layerGroup().addTo(map);
   map.on('click', () => { if (!S.place && S.sel) { S.sel = null; render(); } });
   map.on('moveend', () => { if (S.survey) localStorage.setItem('view:' + S.survey.id, JSON.stringify([map.getCenter().lat, map.getCenter().lng, map.getZoom()])); });
 }
 function drawPins() {
-  pins.clearLayers();
+  pins.clearLayers(); bnd.clearLayers();
+  const drawing = S.place && S.place.mode === 'boundary', bp = drawing ? S.place.pts : (S.survey.boundary || []);
+  if (bp.length) {
+    const mk = st => (drawing ? L.polyline(bp, st) : L.polygon(bp, st)).addTo(bnd);
+    mk({ color: '#14261C', weight: 6, fill: false, interactive: false }); mk({ color: '#fff', weight: 3, dashArray: '8 7', fill: false, interactive: false });
+    if (drawing) bp.forEach(p => L.circleMarker(p, { radius: 5, color: '#14261C', weight: 2, fillColor: '#fff', fillOpacity: 1, interactive: false }).addTo(bnd));
+  }
   for (const r of S.records) {
     if (r.lat == null) continue;
     const html = `<div class="pin ${r.work ? 'work' : ''} ${S.sel === r.id ? 'sel' : ''}"><i></i><span>${esc(label(r))}</span></div>`;
@@ -159,11 +166,16 @@ function renderHome() {
 function renderMapOverlay() {
   const r = S.records.find(x => x.id === S.sel);
   let h = '';
-  if (S.place) {
+  if (S.place && S.place.mode === 'boundary') {
+    const n = S.place.pts.length;
+    h = `<div class="hint">Move the map so the ring is on a corner of the survey area, then tap Add corner. Go round the edge in order. ${n} corner${n === 1 ? '' : 's'} so far.</div>
+      <div class="row"><button class="btn pri" style="flex:2" data-act="corner">+ Add corner</button><button class="btn grow" data-act="undoCorner">Undo</button></div>
+      <div class="row"><button class="btn grow" data-act="cancelPlace">Cancel</button>${S.survey.boundary ? '<button class="btn grow danger" data-act="clearBoundary">Remove</button>' : ''}<button class="btn grow" data-act="doneBoundary">Finish</button></div>`;
+  } else if (S.place) {
     h = `<div class="hint">Move the map until the ring sits on the ${S.place.kind === 'G' ? 'group' : 'tree'}</div>
       <div class="row"><button class="btn grow" data-act="cancelPlace">Cancel</button><button class="btn pri" style="flex:2" data-act="placeHere">${S.place.mode === 'move' ? 'Move here' : 'Place here'}</button></div>`;
   } else {
-    h = `<div class="row" style="justify-content:space-between;align-items:flex-end;pointer-events:none"><span class="hint" id="gpsacc" style="pointer-events:auto">${S.gps ? 'GPS ±' + Math.round(S.gps.acc) + ' m' : 'Waiting for GPS'}</span><button class="fab" data-act="locate" aria-label="Go to my position" style="pointer-events:auto">◎</button></div>`;
+    h = `<div class="row" style="justify-content:space-between;align-items:flex-end;pointer-events:none"><span class="hint" id="gpsacc" style="pointer-events:auto">${S.gps ? 'GPS ±' + Math.round(S.gps.acc) + ' m' : 'Waiting for GPS'}</span><span class="grow"></span><button class="hint" data-act="boundary" style="pointer-events:auto;border:0;min-height:44px;align-self:flex-end">${S.survey.boundary ? 'Edit survey area' : 'Draw survey area'}</button><button class="fab" data-act="locate" aria-label="Go to my position" style="pointer-events:auto">◎</button></div>`;
     if (r) h += `<div class="card">
         <div class="row"><span class="id" style="font-size:20px">${esc(label(r))}</span><b class="grow">${esc(r.species || 'No species yet')}</b><button class="link" data-act="move">Move pin</button></div>
         <div class="chips">${[r.stem && r.stem + ' mm', r.height, r.phys && r.phys + ' / ' + (r.struct || '?'), r.zone && r.zone + ' risk zone'].filter(Boolean).map(c => `<span class="chip">${esc(c)}</span>`).join('')}</div>
@@ -255,13 +267,13 @@ function renderForm() {
   }
   const recent = JSON.parse(localStorage.getItem('recent') || '[]');
   const last = [...S.records].filter(r => r.id !== D.id).sort((a, b) => b.created - a.created)[0];
-  const obsRow = k => `<button type="button" class="obs ${(D[k] || []).length ? 'on' : ''}" data-act="obs" data-f="${k}"><b>${OBS[k].label}</b><span>${esc(obsText(D, k))}</span></button>${S.openObs === k ? multi(k, OBS[k].opts, 2) : ''}`;
+  const obsRow = k => `<button type="button" class="obs ${(D[k] || []).length ? 'on' : ''} ${S.openObs === k ? 'open' : ''}" data-act="obs" data-f="${k}" aria-expanded="${S.openObs === k}"><b>${OBS[k].label}</b><span>${esc(obsText(D, k))}</span><em>${S.openObs === k ? '▾' : '▸'}</em></button>${S.openObs === k ? `<div class="obsopts"><div class="lab">Tap all that apply to the ${OBS[k].label.toLowerCase()}</div>${multi(k, OBS[k].opts, 2)}<button type="button" class="btn small" data-act="obs" data-f="${k}">Done</button></div>` : ''}`;
   sh.innerHTML = `<div class="top"><button class="link" data-act="closeForm">Cancel</button><h2>${esc(label(D))}${S.isNew ? ' · new ' + (D.kind === 'G' ? 'group' : 'tree') : ''}</h2>${!S.isNew ? `<button class="link" style="color:#B3261E" data-act="delete">${S.delArm ? 'Tap again to delete' : 'Delete'}</button>` : ''}</div>
   <div class="body">
     ${S.isNew && last ? `<button type="button" class="btn small" data-act="copyLast">Same as last (${esc(label(last))}, ${esc(last.species || 'no species')})</button>` : ''}
     <div class="grp"><label class="lab" for="f_species">Species</label>
-      <input class="box" id="f_species" data-in="species" list="splist" value="${esc(D.species)}" placeholder="Start typing" autocomplete="off" style="font-size:18px;font-weight:700">
-      <div class="muted" id="sci" style="font-style:italic;font-size:14px;min-height:18px">${esc(D.sci)}</div>
+      <input class="box" id="f_species" data-in="species" value="${esc(D.species)}" placeholder="Start typing" autocomplete="off" style="font-size:18px;font-weight:700">
+      <div class="muted" id="sci" style="font-style:italic;font-size:14px;min-height:18px">${esc(D.sci)}</div><div id="spsug" class="list"></div>
       ${recent.length ? `<div class="seg" style="grid-template-columns:repeat(2,minmax(0,1fr))">${recent.slice(0, 4).map(s => `<button type="button" data-act="species" data-v="${esc(s)}" aria-pressed="${D.species === s}">${esc(s)}</button>`).join('')}</div>` : ''}</div>
     <div style="display:grid;grid-template-columns:3fr 2fr;gap:12px">
       <div class="grp"><label class="lab" for="f_stem">Stem diameter (mm)</label><div class="row" style="gap:6px"><button type="button" class="step" data-act="stem" data-v="-10" aria-label="Minus 10">−</button><input class="box" id="f_stem" data-in="stem" inputmode="numeric" value="${esc(D.stem)}" style="text-align:center;font-size:20px;font-weight:600;padding:10px 4px"><button type="button" class="step" data-act="stem" data-v="10" aria-label="Plus 10">+</button></div></div>
@@ -286,11 +298,12 @@ function renderForm() {
   </div>
   <div class="foot"><button class="btn grow" data-act="save">Save</button><button class="btn pri" style="flex:2" data-act="save" data-v="next">Save and add next</button></div>`;
   $('#sheet .body').scrollTop = y;
+  saveDraft();
 }
 async function closeForm(discard) {
   if (discard && S.form === 'record' && S.isNew) for (const p of S.photos) await del('photos', p.id);
   S.photos.forEach(p => URL.revokeObjectURL(p.url));
-  S.D = null; S.form = null; S.photos = []; $('#sheet').hidden = true; $('#sheet').innerHTML = '';
+  S.D = null; S.form = null; S.photos = []; S.dirty = false; S.cancelArm = false; localStorage.removeItem('draft'); $('#sheet').hidden = true; $('#sheet').innerHTML = '';
 }
 async function compress(file) {
   let bmp;
@@ -302,6 +315,13 @@ async function compress(file) {
   c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
   return new Promise(res => c.toBlob(res, 'image/jpeg', 0.72));
 }
+function speciesMatches(q) {
+  const ws = q.toLowerCase().split(/[\s,]+/).filter(Boolean); if (!ws.length) return [];
+  const starts = (name, w) => name.toLowerCase().split(/[\s,]+/).some(p => p.startsWith(w));
+  return SPECIES.filter(sp => ws.every(w => starts(sp[0], w) || starts(sp[1], w))).slice(0, 6);
+}
+// A half-filled record is kept on the phone so it survives the app being closed or the back button.
+function saveDraft() { if (S.form === 'record' && S.D) localStorage.setItem('draft', JSON.stringify({ D: S.D, isNew: S.isNew })); }
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const MIC = !!SR;
 
@@ -359,11 +379,23 @@ const ACT = {
     else if (S.survey.lat != null) map.setView([S.survey.lat, S.survey.lng], 18);
     else if (S.gps) map.setView([S.gps.lat, S.gps.lng], 19);
     else { map.setView([54, -2], 6); toast('Waiting for GPS. You can also pinch and drag to find the site.', 4000); }
+    const dr = JSON.parse(localStorage.getItem('draft') || 'null');
+    if (dr && dr.D && dr.D.surveyId === d.id) { await openForm(dr.D, dr.isNew); S.dirty = true; toast('Carried on with ' + label(dr.D) + ' where you left off', 4000); }
   },
   tab(d) { S.tab = d.v; S.place = null; render(); },
   locate() { if (S.gps) map.setView([S.gps.lat, S.gps.lng], Math.max(map.getZoom(), 19)); else toast('Still waiting for GPS'); },
   add(d) { S.sel = null; S.place = { mode: 'new', kind: d.v }; if (map.getZoom() < 17) toast('Zoom in closer to place it accurately', 3500); render(); },
   move() { const r = S.records.find(x => x.id === S.sel); if (!r) return; S.place = { mode: 'move', kind: r.kind, id: r.id }; map.setView([r.lat, r.lng], Math.max(map.getZoom(), 19)); render(); },
+  boundary() { S.sel = null; S.place = { mode: 'boundary', pts: [] }; render(); },
+  corner() { const c = map.getCenter(); S.place.pts.push([c.lat, c.lng]); render(); },
+  undoCorner() { S.place.pts.pop(); render(); },
+  async doneBoundary() {
+    if (S.place.pts.length < 3) return toast('Add at least 3 corners first');
+    S.survey.boundary = S.place.pts; S.place = null;
+    try { await put('surveys', S.survey); toast('Survey area saved'); } catch (e) { saveFailed(e); }
+    render();
+  },
+  async clearBoundary() { delete S.survey.boundary; S.place = null; try { await put('surveys', S.survey); toast('Survey area removed'); } catch (e) { saveFailed(e); } render(); },
   cancelPlace() { S.place = null; render(); },
   async placeHere() {
     const c = map.getCenter(), p = S.place; S.place = null;
@@ -375,7 +407,7 @@ const ACT = {
     render(); openForm(newRecord(p.kind, c), true);
   },
   edit(d) { const r = S.records.find(x => x.id === d.id); if (r) openForm(r, false); },
-  closeForm() { closeForm(true); },
+  closeForm() { if (S.dirty && !S.cancelArm) { S.cancelArm = true; return toast('You have changes. Tap Cancel again to throw them away.', 4000); } closeForm(true); },
   set(d) { setPath(S.D, d.f, getPath(S.D, d.f) === d.v ? '' : d.v); renderForm(); },
   tog(d) { const a = S.D[d.f] || (S.D[d.f] = []); const i = a.indexOf(d.v); if (i < 0) a.push(d.v); else a.splice(i, 1); renderForm(); },
   obs(d) { S.openObs = S.openObs === d.f ? null : d.f; renderForm(); },
@@ -433,18 +465,19 @@ const ACT = {
     toast(failed ? `Map saved, but ${failed} pieces failed. Try again with better signal.` : 'Map for this area is saved on the phone.', 5000);
   }
 };
-document.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (!b) return; const fn = ACT[b.dataset.act]; if (fn) Promise.resolve(fn(b.dataset, b)).catch(err => { console.error(err); toast('Something went wrong: ' + err.message, 5000); }); });
+document.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (!b) return; const fn = ACT[b.dataset.act]; if (S.D && ['set', 'tog', 'species', 'stem', 'copyLast', 'addWork', 'noWork', 'addOpt', 'pickAddr', 'useGps', 'mic', 'delPhoto'].includes(b.dataset.act)) { S.dirty = true; S.cancelArm = false; } if (fn) Promise.resolve(fn(b.dataset, b)).catch(err => { console.error(err); toast('Something went wrong: ' + err.message, 5000); }); });
 document.addEventListener('input', e => {
   const f = e.target.dataset.in; if (!f || !S.D) return;
   setPath(S.D, f, e.target.value);
-  if (f === 'species') { const m = SPECIES.find(s => s[0].toLowerCase() === e.target.value.trim().toLowerCase()); S.D.sci = m ? m[1] : ''; if (m) S.D.species = m[0]; $('#sci').textContent = S.D.sci; }
+  if (f === 'species') { const m = SPECIES.find(s => s[0].toLowerCase() === e.target.value.trim().toLowerCase()); S.D.sci = m ? m[1] : ''; if (m) S.D.species = m[0]; $('#sci').textContent = S.D.sci; $('#spsug').innerHTML = m ? '' : speciesMatches(e.target.value).map(x => `<button type="button" class="item sug" data-act="species" data-v="${esc(x[0])}"><b>${esc(x[0])}</b><span class="muted" style="font-style:italic">${esc(x[1])}</span></button>`).join(''); }
+  S.dirty = true; S.cancelArm = false; saveDraft();
 });
 document.addEventListener('change', async e => {
   const k = e.target.dataset.file, file = e.target.files && e.target.files[0]; if (!k || !file) return;
   try {
     if (k === 'photo') {
       for (const one of e.target.files) { const blob = await compress(one), p = { id: uid(), recordId: S.D.id, surveyId: S.D.surveyId, blob, created: Date.now() }; await put('photos', p); S.photos.push({ id: p.id, url: URL.createObjectURL(blob) }); }
-      renderForm();
+      S.dirty = true; renderForm();
     } else if (k === 'restore') {
       const j = JSON.parse(await file.text()); if (j.app !== 'treesurvey') throw new Error('That is not a Tree Survey backup file');
       await put('surveys', j.survey); for (const r of j.records) await put('records', r);
@@ -460,15 +493,16 @@ const tileXY = (lat, lng, z) => { const [x, y] = worldPx(lat, lng, z); return [M
 function worldPx(lat, lng, z) { const n = 256 * 2 ** z, r = lat * Math.PI / 180; return [(lng + 180) / 360 * n, (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * n]; }
 function planHTML(recs, W, H) {
   const pts = recs.filter(r => r.lat != null); if (!pts.length) return '<p>No positions recorded.</p>';
-  let z = 19, P;
-  for (; z >= 3; z--) { P = pts.map(r => worldPx(r.lat, r.lng, z)); const xs = P.map(p => p[0]), ys = P.map(p => p[1]); if (Math.max(...xs) - Math.min(...xs) <= W - 140 && Math.max(...ys) - Math.min(...ys) <= H - 100) break; }
-  const xs = P.map(p => p[0]), ys = P.map(p => p[1]);
+  let z = 19, P, B; const area = (S.survey && S.survey.boundary) || [];
+  for (; z >= 3; z--) { P = pts.map(r => worldPx(r.lat, r.lng, z)); B = area.map(b => worldPx(b[0], b[1], z)); const xs = [...P, ...B].map(p => p[0]), ys = [...P, ...B].map(p => p[1]); if (Math.max(...xs) - Math.min(...xs) <= W - 140 && Math.max(...ys) - Math.min(...ys) <= H - 100) break; }
+  const xs = [...P, ...B].map(p => p[0]), ys = [...P, ...B].map(p => p[1]);
   const left = (Math.min(...xs) + Math.max(...xs)) / 2 - W / 2, top = (Math.min(...ys) + Math.max(...ys)) / 2 - H / 2;
   let h = `<div class="plan" style="width:${W}px;height:${H}px">`;
   for (let tx = Math.floor(left / 256); tx * 256 < left + W; tx++) for (let ty = Math.floor(top / 256); ty * 256 < top + H; ty++)
     h += `<img crossorigin="anonymous" src="${tileUrl(z, tx, ty)}" style="left:${Math.round(tx * 256 - left)}px;top:${Math.round(ty * 256 - top)}px" alt="">`;
+  if (B.length) h += `<svg width="${W}" height="${H}" style="position:absolute;left:0;top:0" aria-hidden="true"><polygon points="${B.map(p => Math.round(p[0] - left) + ',' + Math.round(p[1] - top)).join(' ')}" fill="none" stroke="#14261C" stroke-width="5"/><polygon points="${B.map(p => Math.round(p[0] - left) + ',' + Math.round(p[1] - top)).join(' ')}" fill="none" stroke="#fff" stroke-width="2.5" stroke-dasharray="8 7"/></svg>`;
   pts.forEach((r, i) => { h += `<div class="pin ${r.work ? 'work' : ''}" style="left:${Math.round(P[i][0] - left)}px;top:${Math.round(P[i][1] - top)}px"><i></i><span>${esc(label(r))}</span></div>`; });
-  return h + '</div><p class="small" style="margin-top:2mm">Positions are approximate, placed by the surveyor on the aerial image. Circles are trees and groups with no work; diamonds have work recommended. Do not scale. Imagery © Esri, Maxar.</p>';
+  return h + '</div><p class="small" style="margin-top:2mm">Positions are approximate, placed by the surveyor on the aerial image. Circles are trees and groups with no work; diamonds have work recommended.' + (B.length ? ' The dashed line is the survey area.' : '') + ' Do not scale. Imagery © Esri, Maxar.</p>';
 }
 async function buildReport(kind) {
   const sv = S.survey, recs = S.records, works = recs.filter(r => r.work).sort((a, b) => PRIORITIES.indexOf(a.work.priority) - PRIORITIES.indexOf(b.work.priority));
@@ -527,6 +561,15 @@ async function buildReport(kind) {
     document.addEventListener('visibilitychange', () => { if (!document.hidden && !db) openDB().then(d => { db = d; }).catch(console.error); });
     if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.error);
     await ACT.home();
-    if (!S.profile) ACT.profile();
+    const dr = JSON.parse(localStorage.getItem('draft') || 'null');
+    if (dr && dr.D && S.surveys.some(x => x.id === dr.D.surveyId)) await ACT.open({ id: dr.D.surveyId });
+    else if (!S.profile) ACT.profile();
+    // The phone's back button should never throw work away or leave the app by accident.
+    history.pushState({ app: 1 }, '');
+    window.addEventListener('popstate', () => {
+      if (!$('#sheet').hidden) { history.pushState({ app: 1 }, ''); toast('Use Save or Cancel to leave this screen'); }
+      else if (S.place) { history.pushState({ app: 1 }, ''); ACT.cancelPlace(); }
+      else if (S.survey) { history.pushState({ app: 1 }, ''); ACT.home(); }
+    });
   } catch (e) { document.body.innerHTML = '<p style="padding:20px">This browser cannot store data, so the app cannot run here. Try Chrome, and not a private tab.</p>'; console.error(e); }
 })();
