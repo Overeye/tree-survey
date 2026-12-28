@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = 6; // keep in step with VERSION in sw.js
+const APP_VERSION = 7; // keep in step with VERSION in sw.js
 /* Tree Survey: first test version. Everything is stored on the phone (IndexedDB). No server. */
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -458,10 +458,20 @@ const ACT = {
   addWork() { S.D.work = { task: '', priority: 'Within 1–3 months', desc: '' }; renderForm(); setTimeout(() => { const b = $('#sheet .body'); b.scrollTop = b.scrollHeight; }, 0); },
   noWork() { S.D.work = null; renderForm(); },
   mic(d, btn) {
-    const rec = new SR(); rec.lang = 'en-GB'; rec.interimResults = false; btn.style.background = '#FDF1E7';
-    rec.onresult = e => { const t = e.results[0][0].transcript; const cur = getPath(S.D, d.f) || ''; setPath(S.D, d.f, (cur ? cur.trim() + ' ' : '') + t.charAt(0).toUpperCase() + t.slice(1) + '.'); renderForm(); };
-    rec.onerror = () => { toast('Dictation needs signal. Type it instead.'); btn.style.background = ''; };
-    rec.onend = () => { btn.style.background = ''; };
+    if (S.rec) { try { S.rec.stop(); } catch (e) {} return; } // tap again to stop
+    const rec = new SR(); S.rec = rec; rec.lang = 'en-GB'; rec.interimResults = true; rec.continuous = false;
+    let text = '', timer, failed = false;
+    const quiet = ms => { clearTimeout(timer); timer = setTimeout(() => { try { rec.stop(); } catch (e) {} }, ms); };
+    btn.classList.add('listening');
+    rec.onstart = () => { toast('Listening. It stops when you pause.', 0); quiet(5000); };
+    rec.onresult = e => { text = [...e.results].map(r => r[0].transcript).join(' '); toast('Listening: ' + text, 0); quiet(1800); };
+    rec.onerror = e => { if (e.error !== 'no-speech' && e.error !== 'aborted') { failed = true; toast('Dictation is not available right now. Type it instead.', 4000); } };
+    rec.onend = () => {
+      clearTimeout(timer); S.rec = null; document.querySelectorAll('.listening').forEach(b => b.classList.remove('listening'));
+      text = text.trim();
+      if (text && S.D) { const cur = getPath(S.D, d.f) || ''; setPath(S.D, d.f, (cur ? cur.trim() + ' ' : '') + text.charAt(0).toUpperCase() + text.slice(1) + (/[.!?]$/.test(text) ? '' : '.')); S.dirty = true; renderForm(); toast('Added. Dictation has stopped.'); }
+      else if (!failed) toast('Dictation has stopped. Nothing was heard.');
+    };
     rec.start();
   },
   async delPhoto(d) { await del('photos', d.id); const i = S.photos.findIndex(p => p.id === d.id); if (i >= 0) { URL.revokeObjectURL(S.photos[i].url); S.photos.splice(i, 1); } renderForm(); },
