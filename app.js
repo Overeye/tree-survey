@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = 10; // keep in step with VERSION in sw.js
+const APP_VERSION = 11; // keep in step with VERSION in sw.js
 /* Tree Survey: first test version. Everything is stored on the phone (IndexedDB). No server. */
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -499,7 +499,7 @@ const ACT = {
     if (!S.delArm) { S.delArm = true; return renderForm(); }
     const id = S.D.id; for (const p of await byIndex('photos', 'survey', id)) await del('photos', p.id);
     for (const r of await byIndex('records', 'survey', id)) await del('records', r.id);
-    await del('surveys', id); localStorage.removeItem('view:' + id); await closeForm(false); toast('Survey deleted'); ACT.home();
+    await del('surveys', id); localStorage.removeItem('view:' + id); localStorage.removeItem('backup:' + id); await closeForm(false); toast('Survey deleted'); ACT.home();
   },
   addOpt(d) {
     const o = document.createElement('div'); o.id = 'ask';
@@ -614,7 +614,7 @@ const ACT = {
     const mark = () => { localStorage.setItem('backup:' + S.survey.id, Date.now()); render(); };
     const photos = await byIndex('photos', 'survey', S.survey.id), out = [];
     for (const p of photos) out.push({ id: p.id, recordId: p.recordId, surveyId: p.surveyId, created: p.created, data: await new Promise(r => { const f = new FileReader(); f.onload = () => r(f.result); f.readAsDataURL(p.blob); }) });
-    const json = JSON.stringify({ app: 'treesurvey', v: 1, survey: S.survey, records: S.records, photos: out });
+    const json = JSON.stringify({ app: 'treesurvey', v: 1, survey: S.survey, records: S.records, photos: out, settings: { profile: S.profile, custom: custom() } });
     // Hand the file to the phone's share sheet so it can go straight to email, Drive or WhatsApp.
     // It is sent as a .txt file because phones refuse to share .json files. Restore accepts either.
     if (d.v !== 'file' && navigator.canShare) {
@@ -654,8 +654,10 @@ document.addEventListener('change', async e => {
   const k = e.target.dataset.file, file = e.target.files && e.target.files[0]; if (!k || !file) return;
   try {
     if (k === 'photo') {
-      for (const one of e.target.files) { const blob = await compress(one), p = { id: uid(), recordId: S.D.id, surveyId: S.D.surveyId, blob, created: Date.now() }; await put('photos', p); S.photos.push({ id: p.id, url: URL.createObjectURL(blob) }); }
-      S.dirty = true; renderForm();
+      toast('Adding photo…', 0);
+      const rid = S.D.id, sv = S.D.surveyId;
+      for (const one of [...e.target.files]) { const blob = await compress(one), p = { id: uid(), recordId: rid, surveyId: sv, blob, created: Date.now() }; await put('photos', p); if (S.D && S.D.id === rid) S.photos.push({ id: p.id, url: URL.createObjectURL(blob) }); }
+      $('#toast').hidden = true; if (S.D && S.D.id === rid) { S.dirty = true; renderForm(); }
     } else if (k === 'csv') {
       const n = await importCsv(await file.text());
       localStorage.removeItem('view:' + S.survey.id); await closeForm(false); await ACT.open({ id: S.survey.id });
@@ -665,10 +667,19 @@ document.addEventListener('change', async e => {
       c.width = Math.round(bmp.width * sc); c.height = Math.round(bmp.height * sc); c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
       S.D.logo = c.toDataURL('image/png'); S.dirty = true; renderForm();
     } else if (k === 'restore') {
-      const j = JSON.parse(await file.text()); if (j.app !== 'treesurvey') throw new Error('That is not a Tree Survey backup file');
-      await put('surveys', j.survey); for (const r of j.records) await put('records', r);
-      for (const p of j.photos) await put('photos', { id: p.id, recordId: p.recordId, surveyId: p.surveyId, created: p.created, blob: await (await fetch(p.data)).blob() });
-      toast('Restored ' + (j.survey.site || 'survey')); ACT.home();
+      let j; try { j = JSON.parse(await file.text()); } catch (x) { j = null; }
+      if (!j || j.app !== 'treesurvey' || !j.survey || !Array.isArray(j.records)) throw new Error('that is not a Tree Survey backup file');
+      // If this survey is already on the phone, bring the backup in as a separate copy so nothing newer is overwritten.
+      const exists = (await getAll('surveys')).some(x => x.id === j.survey.id), ids = {}, nid = old => (exists ? (ids[old] = ids[old] || uid()) : old), sid = nid(j.survey.id);
+      toast('Restoring…', 0);
+      await put('surveys', { ...j.survey, id: sid, site: (j.survey.site || 'Survey') + (exists ? ' (restored copy)' : ''), created: exists ? Date.now() : j.survey.created });
+      for (const r of j.records) await put('records', { ...r, id: nid(r.id), surveyId: sid });
+      for (const p of j.photos || []) await put('photos', { id: nid(p.id), recordId: nid(p.recordId), surveyId: sid, created: p.created, blob: await (await fetch(p.data)).blob() });
+      if (j.settings) {
+        if (!S.profile && j.settings.profile) { S.profile = j.settings.profile; localStorage.setItem('profile', JSON.stringify(S.profile)); }
+        const c = custom(); for (const [k, vs] of Object.entries(j.settings.custom || {})) c[k] = [...new Set([...(c[k] || []), ...vs])]; localStorage.setItem('custom', JSON.stringify(c));
+      }
+      await ACT.home(); toast(exists ? 'That survey is already on this phone, so the backup was added as a separate copy.' : 'Restored ' + (j.survey.site || 'survey'), 6000);
     }
   } catch (err) { saveFailed(err); }
   e.target.value = '';
@@ -700,6 +711,7 @@ async function importCsv(text) {
   const out = { added: 0, noPos: 0, cm };
   for (const r of rows.slice(1)) {
     const lat = parseFloat(get(r, c.lat)), lng = parseFloat(get(r, c.lng)), ok = isFinite(lat) && isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
+    if (!ok && !get(r, c.species) && !get(r, c.tag)) continue;
     const rec = newRecord(/^g/i.test(get(r, c.id)) ? 'G' : 'T', ok ? { lat, lng } : { lat: null, lng: null });
     const sp = get(r, c.species), known = SPECIES.find(s => s[0].toLowerCase() === sp.toLowerCase()), stem = parseFloat(get(r, c.stem));
     Object.assign(rec, { species: known ? known[0] : sp, sci: get(r, c.sci) || (known ? known[1] : ''), tag: get(r, c.tag), stem: isNaN(stem) ? '' : String(Math.round(cm ? stem * 10 : stem)), height: band(get(r, c.height)), stage: pick(get(r, c.stage), STAGES), phys: pick(get(r, c.phys), CONDS), struct: pick(get(r, c.struct), CONDS), comment: get(r, c.comment), count: get(r, c.count), targets: [], zone: '', constraints: [], recheck: true, created: Date.now() + out.added });
@@ -711,16 +723,23 @@ async function importCsv(text) {
 /* ---------- report ---------- */
 const tileXY = (lat, lng, z) => { const [x, y] = worldPx(lat, lng, z); return [Math.floor(x / 256), Math.floor(y / 256)]; };
 function worldPx(lat, lng, z) { const n = 256 * 2 ** z, r = lat * Math.PI / 180; return [(lng + 180) / 360 * n, (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * n]; }
-function planHTML(recs, W, H) {
+// Big sites are split into several plan sheets so the labels stay readable.
+function planSheets(recs, max = 45) {
+  const pts = recs.filter(r => r.lat != null); if (pts.length <= max) return [pts];
+  const xs = pts.map(r => r.lng), ys = pts.map(r => r.lat), w = (Math.max(...xs) - Math.min(...xs)) * Math.cos(ys[0] * Math.PI / 180), h = Math.max(...ys) - Math.min(...ys);
+  const k = w >= h ? 'lng' : 'lat', srt = [...pts].sort((a, b) => a[k] - b[k]), m = srt.length >> 1;
+  return [...planSheets(srt.slice(0, m), max), ...planSheets(srt.slice(m), max)];
+}
+function planHTML(recs, W, H, o = {}) {
   const pts = recs.filter(r => r.lat != null); if (!pts.length) return '<p>No positions recorded.</p>';
-  const area = (S.survey && S.survey.boundary) || [], all = [...pts.map(r => [r.lat, r.lng]), ...area];
+  const area = (S.survey && S.survey.boundary) || [], all = [...pts.map(r => [r.lat, r.lng]), ...(o.sheet ? [] : area)];
   const span = z => { const q = all.map(p => worldPx(p[0], p[1], z)), xs = q.map(p => p[0]), ys = q.map(p => p[1]); return [Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)]; };
   let z = 19; for (; z > 3; z--) { const [sx, sy] = span(z); if (sx <= W - 140 && sy <= H - 100) break; }
   // Whole zoom steps double the scale, so stretch the tiles to use the space that is left.
   const [sx, sy] = span(z), f = Math.min((W - 140) / (sx || 1), (H - 100) / (sy || 1)); let k = 1;
   if (f > 1.2) { if (z < 19) { z++; k = Math.min(f, 2) / 2; } else k = Math.min(f, 2); }
   const px = (la, ln) => worldPx(la, ln, z).map(v => v * k), P = pts.map(r => px(r.lat, r.lng)), B = area.map(p => px(p[0], p[1])), T = 256 * k;
-  const xs = [...P, ...B].map(p => p[0]), ys = [...P, ...B].map(p => p[1]);
+  const fit = all.map(p => px(p[0], p[1])), xs = fit.map(p => p[0]), ys = fit.map(p => p[1]);
   const left = (Math.min(...xs) + Math.max(...xs)) / 2 - W / 2, top = (Math.min(...ys) + Math.max(...ys)) / 2 - H / 2;
   let h = `<div class="plan" style="width:${W}px;height:${H}px">`;
   for (let tx = Math.floor(left / T); tx * T < left + W; tx++) for (let ty = Math.floor(top / T); ty * T < top + H; ty++)
@@ -728,9 +747,10 @@ function planHTML(recs, W, H) {
   const areas = recs.filter(r => r.area && r.area.length > 2).map(r => `<polygon points="${r.area.map(p => { const q = px(p[0], p[1]); return Math.round(q[0] - left) + ',' + Math.round(q[1] - top); }).join(' ')}" fill="${r.work ? '#B8470A' : '#17603A'}" fill-opacity="0.3" stroke="#fff" stroke-width="1.5" stroke-dasharray="4 3"/>`).join('');
   if (areas) h += `<svg width="${W}" height="${H}" style="position:absolute;left:0;top:0" aria-hidden="true">${areas}</svg>`;
   if (B.length) h += `<svg width="${W}" height="${H}" style="position:absolute;left:0;top:0" aria-hidden="true"><polygon points="${B.map(p => Math.round(p[0] - left) + ',' + Math.round(p[1] - top)).join(' ')}" fill="none" stroke="#14261C" stroke-width="5"/><polygon points="${B.map(p => Math.round(p[0] - left) + ',' + Math.round(p[1] - top)).join(' ')}" fill="none" stroke="#fff" stroke-width="2.5" stroke-dasharray="8 7"/></svg>`;
-  const side = placeLabels(pts.map((r, i) => ({ x: P[i][0] - left, y: P[i][1] - top, text: label(r), pri: r.work ? 1 : 0 })), 7, 6.2, 9, 15, false);
+  const side = o.rects ? pts.map(() => 'h') : placeLabels(pts.map((r, i) => ({ x: P[i][0] - left, y: P[i][1] - top, text: label(r), pri: r.work ? 1 : 0 })), 7, 6.2, 9, 15, false);
+  (o.rects || []).forEach((g, n) => { const q = g.map(r => px(r.lat, r.lng)), x0 = Math.min(...q.map(p => p[0])) - left - 12, y0 = Math.min(...q.map(p => p[1])) - top - 12, x1 = Math.max(...q.map(p => p[0])) - left + 12, y1 = Math.max(...q.map(p => p[1])) - top + 12; h += `<div class="sheetbox" style="left:${Math.round(x0)}px;top:${Math.round(y0)}px;width:${Math.round(x1 - x0)}px;height:${Math.round(y1 - y0)}px"><b>${n + 1}</b></div>`; });
   pts.forEach((r, i) => { h += `<div class="pin ${r.work ? 'work' : ''} ${side[i]}" style="left:${Math.round(P[i][0] - left)}px;top:${Math.round(P[i][1] - top)}px"><i></i><span>${esc(label(r))}</span></div>`; });
-  return h + '</div><p class="small" style="margin-top:2mm">Positions are approximate, placed by the surveyor on the aerial image. Circles are trees and groups with no work; diamonds have work recommended.' + (B.length ? ' The dashed line is the survey area.' : '') + (areas ? ' Shaded shapes are the outlines of groups.' : '') + ' Do not scale. Imagery © Esri, Maxar.</p>';
+  return h + '</div><p class="small" style="margin-top:2mm">' + (o.rects ? 'Each numbered box is shown larger on its own plan sheet on the following pages. ' : '') + 'Positions are approximate, placed by the surveyor on the aerial image. Circles are trees and groups with no work; diamonds have work recommended.' + (B.length ? ' The dashed line is the survey area.' : '') + (areas ? ' Shaded shapes are the outlines of groups.' : '') + ' Do not scale. Imagery © Esri, Maxar.</p>';
 }
 async function buildReport(kind) {
   const sv = S.survey, recs = S.records, works = recs.filter(r => r.work).sort((a, b) => PRIORITIES.indexOf(a.work.priority) - PRIORITIES.indexOf(b.work.priority));
@@ -769,7 +789,7 @@ async function buildReport(kind) {
     <section class="pg wide"><h2>Appendix A: survey schedule</h2><table class="sched"><colgroup><col style="width:4%"><col style="width:4%"><col style="width:12%"><col style="width:6%"><col style="width:5%"><col style="width:7%"><col style="width:5%"><col style="width:5%"><col style="width:17%"><col><col style="width:9%"><col style="width:5%"><col style="width:5%"><col style="width:5%"></colgroup><thead><tr><th>ID</th><th>Tag</th><th>Species</th><th>Height</th><th>Stem (mm)</th><th>Life stage</th><th>Phys. cond.</th><th>Struct. cond.</th><th>Defects seen</th><th>Comments</th><th>Targets and constraints</th><th>Risk zone</th><th>Access</th><th>Owner</th></tr></thead><tbody>
       ${recs.map(r => `<tr><td class="nw">${esc(label(r))}</td><td>${esc(r.tag)}</td><td>${esc(r.species)}${r.kind === 'G' && r.count ? ' (' + esc(r.count) + ' trees)' : ''}${r.sci ? '<br><i>' + esc(r.sci) + '</i>' : ''}</td><td class="nw">${esc(r.height)}</td><td>${esc(r.stem)}</td><td>${esc(r.stage)}</td><td>${esc(r.phys)}</td><td>${esc(r.struct)}</td><td>${defects(r)}</td><td>${esc(r.comment)}</td><td>${esc((r.targets || []).join(', '))}${(r.constraints || []).length ? '<br><b>Constraints:</b> ' + esc(r.constraints.join(', ')) : ''}</td><td>${esc(r.zone)}</td><td>${esc(r.access)}</td><td>${esc(r.owner)}</td></tr>`).join('')}</tbody></table>
       <p class="small" style="margin-top:2mm">Phys. cond. is physiological condition (health). Struct. cond. is structural condition. Defects seen lists only what was found at the root or base, on the trunk, in the crown, and any pests or diseases.</p></section>
-    <section class="pg"><h2>Appendix B: survey plan</h2>${planHTML(recs, 680, 860)}</section>
+    ${(() => { const sh = planSheets(recs); return sh.length < 2 ? `<section class="pg"><h2>Appendix B: survey plan</h2>${planHTML(recs, 680, 860)}</section>` : `<section class="pg"><h2>Appendix B: survey plan, overview</h2>${planHTML(recs, 680, 860, { rects: sh })}</section>` + sh.map((g, i) => `<section class="pg"><h2>Appendix B: plan sheet ${i + 1} of ${sh.length}</h2><p class="small">${esc(g.map(label).sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).join(', '))}</p>${planHTML(g, 680, 800, { sheet: true })}</section>`).join(''); })()}
     <section><h2>Appendix C: photographs</h2><div class="shots">${(sv.allPhotos ? [...works, ...recs.filter(r => !r.work)] : works).filter(r => byRec[r.id]).map(r => byRec[r.id].slice(0, 2).map(u => `<div class="shot"><h3>${esc(label(r))} · ${esc(r.species)} · ${esc(r.work ? r.work.task : 'no work')}</h3><img src="${u}" alt=""></div>`).join('')).join('') || '<p>No photographs to show.</p>'}</div></section>`;
   }
   const el = $('#print'); el.innerHTML = h;
