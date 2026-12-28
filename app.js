@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = 8; // keep in step with VERSION in sw.js
+const APP_VERSION = 9; // keep in step with VERSION in sw.js
 /* Tree Survey: first test version. Everything is stored on the phone (IndexedDB). No server. */
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -88,6 +88,28 @@ const multi = (f, opts, cols) => `<div class="seg" style="grid-template-columns:
 const getPath = (o, p) => p.split('.').reduce((a, k) => (a == null ? a : a[k]), o);
 function setPath(o, p, v) { const ks = p.split('.'); const last = ks.pop(); const t = ks.reduce((a, k) => a[k], o); t[last] = v; }
 const obsText = (r, k) => ((r[k] || []).length ? r[k].join(', ') : OBS[k].none);
+// Standard report wording. The surveyor can change it in My details. {client} and {site} are filled in per survey.
+const DEF_TEXT = {
+  intro: '{client} asked for a condition survey of the trees at {site}. The aim is to record the condition of each tree or group, and to recommend work where a tree could harm people or damage property.\n\nPeople who own or manage land have a duty to take reasonable care that their trees do not put others at risk. Regular inspection, and acting on what is found, is how that duty is normally met.',
+  method: 'Each tree was inspected from the ground by eye. No climbing, digging or internal testing was done. Where a tree could not be seen properly, for example because of ivy or fencing, this is noted in the schedule.\n\nFor each record the surveyor noted species, height band, stem diameter, life stage, physiological and structural condition, and any defects at the base, on the trunk and in the crown. Groups are recorded as one entry with an approximate number of trees.',
+  limits: 'This report records what could be seen on the day. Trees change, so the findings should be treated as valid for no more than 12 months, and trees should be checked again after severe weather. The client should check that the survey area and risk zones match their own understanding of the site.'
+};
+const FIELD_NAMES = { height: 'Height', stage: 'Life stage', access: 'Access', owner: 'Ownership', 'work.task': 'Work task', root: 'Root or base', trunk: 'Trunk', crown: 'Crown', pests: 'Pests and diseases', targets: 'Targets' };
+// Choose a side for each label (right, left, below, above) so labels do not sit on pins or on each other.
+function placeLabels(items, r, cw, pad, lh, hide) {
+  const pinB = items.map(p => [p.x - r, p.y - r, p.x + r, p.y + r]), placed = [], out = items.map(() => '');
+  const hit = (a, b) => a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1];
+  const order = items.map((p, i) => i).sort((a, b) => (items[b].pri || 0) - (items[a].pri || 0));
+  for (const i of order) {
+    const p = items[i], w = p.text.length * cw + pad, g = r + 5;
+    const cand = { '': [p.x + g, p.y - lh / 2, p.x + g + w, p.y + lh / 2], l: [p.x - g - w, p.y - lh / 2, p.x - g, p.y + lh / 2], b: [p.x - w / 2, p.y + r + 3, p.x + w / 2, p.y + r + 3 + lh], t: [p.x - w / 2, p.y - r - 3 - lh, p.x + w / 2, p.y - r - 3] };
+    let best = '', bestN = Infinity;
+    for (const k of ['', 'l', 'b', 't']) { const c = cand[k], n = pinB.filter((b, j) => j !== i && hit(c, b)).length + placed.filter(b => hit(c, b)).length * 2; if (n < bestN) { bestN = n; best = k; } if (!n) break; }
+    if (bestN && hide && !p.keep) { out[i] = 'h'; continue; }
+    out[i] = best; placed.push(cand[best]);
+  }
+  return out;
+}
 
 /* ---------- map ---------- */
 let map, pins, bnd, gpsDot, gpsRing;
@@ -97,6 +119,7 @@ function initMap() {
   bnd = L.layerGroup().addTo(map);
   pins = L.layerGroup().addTo(map);
   map.on('click', () => { if (!S.place && S.sel) { S.sel = null; render(); } });
+  map.on('zoomend', () => { if (S.survey && S.tab === 'map') drawPins(); });
   map.on('moveend', () => { if (S.survey) localStorage.setItem('view:' + S.survey.id, JSON.stringify([map.getCenter().lat, map.getCenter().lng, map.getZoom()])); });
 }
 function drawPins() {
@@ -107,12 +130,14 @@ function drawPins() {
     mk({ color: '#14261C', weight: 6, fill: false, interactive: false }); mk({ color: '#fff', weight: 3, dashArray: '8 7', fill: false, interactive: false });
     if (drawing) bp.forEach(p => L.circleMarker(p, { radius: 5, color: '#14261C', weight: 2, fillColor: '#fff', fillOpacity: 1, interactive: false }).addTo(bnd));
   }
-  for (const r of S.records) {
-    if (r.lat == null) continue;
-    const html = `<div class="pin ${r.work ? 'work' : ''} ${S.sel === r.id ? 'sel' : ''}"><i></i><span>${esc(label(r))}</span></div>`;
+  const vis = S.records.filter(r => r.lat != null), pt = vis.map(r => map.latLngToContainerPoint([r.lat, r.lng]));
+  // Labels that would overlap are hidden until you zoom in. The selected tree always shows its label.
+  const side = placeLabels(vis.map((r, i) => ({ x: pt[i].x, y: pt[i].y, text: label(r), pri: (S.sel === r.id ? 2 : 0) + (r.work ? 1 : 0), keep: S.sel === r.id })), 10, 7.5, 12, 20, true);
+  vis.forEach((r, i) => {
+    const html = `<div class="pin ${r.work ? 'work' : ''} ${r.recheck ? 'todo' : ''} ${S.sel === r.id ? 'sel' : ''} ${side[i]}"><i></i><span>${esc(label(r))}</span></div>`;
     L.marker([r.lat, r.lng], { icon: L.divIcon({ className: '', html, iconSize: [0, 0] }), zIndexOffset: S.sel === r.id ? 1000 : 0 })
       .on('click', e => { L.DomEvent.stopPropagation(e); if (S.place) return; S.sel = r.id; render(); }).addTo(pins);
-  }
+  });
 }
 function showGps() {
   if (!map || !S.gps) return;
@@ -146,12 +171,12 @@ async function render() {
   const works = S.records.filter(r => r.work).length;
   const t = S.records.filter(r => r.kind === 'T').length, g = S.records.length - t;
   $('#head').innerHTML = `<button class="link" data-act="home" aria-label="Back to surveys">‹</button>
-    <h1 data-act="editSurvey" role="button" title="Edit survey details">${esc(S.survey.site || 'Untitled site')} ✎<small>${t} tree${t === 1 ? '' : 's'} · ${g} group${g === 1 ? '' : 's'} · ${works} with work</small></h1>
+    <h1 data-act="editSurvey" role="button" title="Edit survey details">${esc(S.survey.site || 'Untitled site')} ✎<small>${t} tree${t === 1 ? '' : 's'} · ${g} group${g === 1 ? '' : 's'} · ${works} with work${S.records.some(r => r.recheck) ? ' · ' + S.records.filter(r => r.recheck).length + ' to recheck' : ''}</small></h1>
     ${pillHTML()}`;
   $('#nav').innerHTML = [['map', 'Map'], ['trees', 'Trees'], ['works', 'Works' + (works ? ' · ' + works : '')], ['report', 'Report']]
     .map(([k, n]) => `<button data-act="tab" data-v="${k}" ${S.tab === k ? 'aria-current="page"' : ''}>${n}</button>`).join('');
   if (onMap) { renderMapOverlay(); drawPins(); setTimeout(() => map.invalidateSize(), 0); }
-  else if (S.tab === 'trees') renderList(S.records, 'No trees yet. Go to the map and tap Add tree.');
+  else if (S.tab === 'trees') renderTrees();
   else if (S.tab === 'works') renderList(S.records.filter(r => r.work).sort((a, b) => PRIORITIES.indexOf(a.work.priority) - PRIORITIES.indexOf(b.work.priority)), 'No work recorded yet.');
   else renderReportTab();
 }
@@ -177,7 +202,8 @@ function renderHome() {
   const card = s => { const c = (S.counts || {})[s.id] || { n: 0, w: 0 }; return `<button class="item sv" data-act="open" data-id="${s.id}">
       <span class="grow" style="display:flex;flex-direction:column;gap:3px"><b style="font-size:17px">${esc(s.site || 'Untitled site')}</b>
       <span class="muted">${[s.client && 'Client: ' + s.client, s.ref && 'Ref: ' + s.ref].filter(Boolean).map(esc).join(' · ') || 'No client or reference yet'}</span>
-      <span class="muted">${fmtDate(s.date)} · ${c.n} record${c.n === 1 ? '' : 's'}${c.w ? ' · ' + c.w + ' with work' : ''}</span></span><span class="chev">›</span></button>`; };
+      <span class="muted">${fmtDate(s.date)} · ${c.n} record${c.n === 1 ? '' : 's'}${c.w ? ' · ' + c.w + ' with work' : ''}${s.prev ? ' · resurvey' : ''}</span>
+      ${c.u ? `<span style="color:#8F3608;font-weight:600;font-size:14px">${c.u} not in a backup yet</span>` : ''}</span><span class="chev">›</span></button>`; };
   $('#page').innerHTML = `
     ${p ? '' : '<button class="warnbox" style="text-align:left" data-act="profile"><b style="color:#8F3608">Add your details first</b><span>Your name and company go on every report. Enter them once and they are remembered.</span></button>'}
     <div class="sect"><h2>Surveys on this phone</h2><span class="muted">${list.length || ''}</span></div>
@@ -187,7 +213,7 @@ function renderHome() {
     <div class="card">
       ${S.store ? `<span>Using ${mb(S.store.used)} of about ${mb(S.store.quota)} of space.</span>` : ''}
       ${S.store && !S.store.persisted ? '<span class="muted" style="font-size:14px">Tip: add this app to your home screen so the phone keeps its data.</span>' : ''}
-      <label class="btn small" style="align-self:flex-start">Bring back a survey from a backup file<input type="file" accept=".json,application/json" data-file="restore" hidden></label>
+      <label class="btn small" style="align-self:flex-start">Bring back a survey from a backup file<input type="file" accept=".json,.txt,application/json,text/plain" data-file="restore" hidden></label>
       <span class="muted" style="font-size:13px">App version ${APP_VERSION}${navigator.onLine ? '' : ' · no signal'}</span>
     </div>`;
 }
@@ -209,15 +235,31 @@ function renderMapOverlay() {
         <div class="chips">${[r.stem && r.stem + ' mm', r.height, r.phys && r.phys + ' / ' + (r.struct || '?'), r.zone && r.zone + ' risk zone'].filter(Boolean).map(c => `<span class="chip">${esc(c)}</span>`).join('')}</div>
         ${r.work ? `<div class="workline">${esc(r.work.task || 'Work')}${r.work.desc ? ': ' + esc(r.work.desc) : ''} · ${esc(r.work.priority)}</div>` : ''}
         <button class="btn small" data-act="edit" data-id="${r.id}">Open record</button></div>`;
+    const nb = unbacked();
+    if (nb >= 15 && !r) h += `<button class="hint" style="border:0;min-height:44px;background:var(--workbg);color:#8F3608;text-align:left" data-act="backup">${nb} records are only on this phone. Tap to send a backup.</button>`;
     h += `<div class="row"><button class="btn pri" style="flex:2" data-act="add" data-v="T">+ Add tree</button><button class="btn grow" data-act="add" data-v="G">Add group</button></div>`;
   }
   $('#overlay').innerHTML = h;
 }
-function renderList(recs, empty) {
-  $('#page').innerHTML = `<div class="list">${recs.map(r => `<button class="item" data-act="edit" data-id="${r.id}">
-      <span><span class="id">${esc(label(r))}</span> · <b>${esc(r.species || 'No species yet')}</b> ${r.tag ? '<span class="muted">· tag ' + esc(r.tag) + '</span>' : ''}</span>
+const listRows = (recs, empty) => recs.map(r => `<button class="item" data-act="edit" data-id="${r.id}">
+      <span><span class="id">${esc(label(r))}</span> · <b>${esc(r.species || 'No species yet')}</b> ${r.tag ? '<span class="muted">· tag ' + esc(r.tag) + '</span>' : ''}${r.recheck ? ' <span class="chip" style="padding:2px 7px">to recheck</span>' : ''}</span>
       <span class="muted">${[r.stem && r.stem + ' mm', r.height, r.stage, r.phys].filter(Boolean).map(esc).join(' · ')}</span>
-      ${r.work ? `<span class="workline">${esc(r.work.task)} · ${esc(r.work.priority)}</span>` : ''}</button>`).join('') || `<p class="muted">${empty}</p>`}</div>`;
+      ${r.work ? `<span class="workline">${esc(r.work.task)} · ${esc(r.work.priority)}</span>` : ''}</button>`).join('') || `<p class="muted">${empty}</p>`;
+function renderList(recs, empty) { $('#page').innerHTML = `<div class="list">${listRows(recs, empty)}</div>`; }
+// Records with something missing, leaving out the photo check (that one needs the photo store).
+const fixIds = () => new Set(reportChecks(S.records, S.records.map(r => ({ recordId: r.id }))).map(c => c.id));
+function filtered() {
+  const q = (S.q || '').toLowerCase().trim(), fix = S.filt === 'fix' ? fixIds() : null;
+  return S.records.filter(r => (!q || [label(r), r.species, r.sci, r.tag, r.comment].join(' ').toLowerCase().includes(q)) && (S.filt === 'work' ? r.work : S.filt === 'fix' ? fix.has(r.id) : S.filt === 'todo' ? r.recheck : true));
+}
+function renderTrees() {
+  if (!S.records.length) return renderList([], 'No trees yet. Go to the map and tap Add tree.');
+  const n = { all: S.records.length, work: S.records.filter(r => r.work).length, fix: fixIds().size, todo: S.records.filter(r => r.recheck).length };
+  if (!n[S.filt || 'all']) S.filt = '';
+  const chip = (k, t) => `<button class="chip" style="border:0;min-height:40px" data-act="filt" data-v="${k}" aria-pressed="${(S.filt || 'all') === k}">${t} · ${n[k]}</button>`;
+  $('#page').innerHTML = `<input class="box" type="search" data-q placeholder="Search by number, species or tag" value="${esc(S.q || '')}" aria-label="Search records">
+    <div class="chips">${chip('all', 'All')}${n.work ? chip('work', 'With work') : ''}${n.fix ? chip('fix', 'Something missing') : ''}${n.todo ? chip('todo', 'To recheck') : ''}</div>
+    <div class="list" id="rows">${listRows(filtered(), 'Nothing matches.')}</div>`;
 }
 async function renderReportTab() {
   const photos = await byIndex('photos', 'survey', S.survey.id);
@@ -242,9 +284,10 @@ async function renderReportTab() {
       ${line(ms.site, ms.site ? 'The map for this site is saved for use without signal.' : 'The map for this site is not fully saved. Go to the map, zoom to the site, then tap the download button below.')}
       ${line(offlineReady, offlineReady ? 'The app itself opens without signal.' : 'The app is not saved for offline yet. Open it once more while you have signal.')}
       ${line(navigator.onLine, navigator.onLine ? 'Signal: connected.' : 'No signal. Everything still saves on the phone.')}
-      <span class="muted" style="font-size:14px">Nothing is uploaded anywhere in this test version. A backup file is the only copy off the phone.</span></div>
+      <span class="muted" style="font-size:14px">Nothing is uploaded by itself in this test version. Sending a backup file is how a copy gets off the phone.</span></div>
     <div class="card"><div class="lab">Keep it safe</div>
-      <button class="btn small" data-act="backup">Save a backup file (records and photos)</button>
+      <button class="btn small" data-act="backup">Send a backup (email, Drive, WhatsApp)</button>
+      <button class="btn small" data-act="backup" data-v="file">Save the backup on this phone instead</button>
       <button class="btn small" data-act="csv">Download the schedule as a spreadsheet</button>
       <button class="btn small" data-act="tiles">Download this map area for use without signal</button>
       <button class="btn small" data-act="editSurvey">Edit survey details</button>
@@ -262,6 +305,7 @@ function reportChecks(recs, photos) {
     if (r.work && !has.has(r.id)) add('has work but no photo');
     if (r.work && r.work.task && !r.work.priority) add('has work with no priority');
     if (r.lat == null) add('has no position on the map');
+    if (r.recheck) add('has not been rechecked yet');
     if (r.tag && recs.some(o => o !== r && o.tag === r.tag)) add('shares tag ' + r.tag + ' with another tree');
   }
   return out;
@@ -276,7 +320,7 @@ function newRecord(kind, c) {
     comment: '', lat: c.lat, lng: c.lng, work: null, created: Date.now() };
 }
 async function openForm(rec, isNew) {
-  S.D = JSON.parse(JSON.stringify(rec)); S.form = 'record'; S.isNew = isNew; S.openObs = null; S.delArm = false;
+  S.D = JSON.parse(JSON.stringify(rec)); S.form = 'record'; S.isNew = isNew; S.openObs = null; S.delArm = false; S.openMore = isNew && !S.records.length; // first tree of a survey: show the surroundings choices
   const ph = await byIndex('photos', 'record', rec.id);
   if (!S.D || S.D.id !== rec.id) return;
   S.photos = ph.map(p => ({ id: p.id, url: URL.createObjectURL(p.blob) }));
@@ -288,7 +332,14 @@ function renderForm() {
   if (S.form === 'profile') {
     const f = (k, n, ph = '', t = 'text') => `<div class="grp"><label class="lab" for="f_${k}">${n}</label><input class="box" id="f_${k}" type="${t}" data-in="${k}" value="${esc(D[k])}" placeholder="${ph}"></div>`;
     sh.innerHTML = `<div class="top"><button class="link" data-act="closeForm">Cancel</button><h2>My details</h2></div>
-      <div class="body"><p class="muted" style="margin:0">These are remembered on this phone and filled in on every new survey and report.</p>${f('name', 'Your name')}${f('quals', 'Qualifications', 'for example TechArborA')}${f('role', 'Job title')}${f('company', 'Company name')}${f('phone', 'Phone', '', 'tel')}${f('email', 'Email', '', 'email')}</div>
+      <div class="body"><p class="muted" style="margin:0">These are remembered on this phone and filled in on every new survey and report.</p>${f('name', 'Your name')}${f('quals', 'Qualifications', 'for example TechArborA')}${f('role', 'Job title')}${f('company', 'Company name')}${f('phone', 'Phone', '', 'tel')}${f('email', 'Email', '', 'email')}
+      <div class="grp"><div class="lab">Company logo (printed on the report cover and job sheet)</div>
+        ${D.logo ? `<div class="row"><img src="${D.logo}" alt="Your logo" style="max-height:64px;max-width:170px;background:#fff;border:1px solid var(--line);border-radius:8px;padding:4px"><button type="button" class="link" data-act="noLogo">Remove</button></div>` : ''}
+        <label class="btn small" style="align-self:flex-start">${D.logo ? 'Change the logo' : 'Choose a logo image'}<input type="file" accept="image/*" data-file="logo" hidden></label></div>
+      <div class="sect" style="margin-top:6px"><h2>Report wording</h2><button type="button" class="link" data-act="stdText">Use standard wording</button></div>
+      <p class="muted" style="margin:0;font-size:14px">Change these to your own words. {client} and {site} are filled in for each survey. Leave an empty line between paragraphs.</p>
+      ${[['intro', 'Introduction', 7], ['method', 'How the survey was done', 8], ['limits', 'Limits of the survey', 5]].map(([k, n, rows]) => `<div class="grp"><label class="lab" for="f_${k}">${n}</label><textarea class="box" id="f_${k}" data-in="${k}" rows="${rows}" style="font-size:15px">${esc(D[k])}</textarea></div>`).join('')}
+      ${(() => { const all = Object.entries(custom()).flatMap(([k, vs]) => vs.map(v => [k, v])); return all.length ? `<div class="sect" style="margin-top:6px"><h2>Options you added</h2></div><p class="muted" style="margin:0;font-size:14px">Tap × to remove one from the pick lists. Records that already use it keep it.</p><div class="list">${all.map(([k, v]) => `<div class="item" style="flex-direction:row;align-items:center"><span class="grow"><b>${esc(v)}</b> <span class="muted">· ${esc(FIELD_NAMES[k] || k)}</span></span><button type="button" class="link" data-act="delOpt" data-f="${esc(k)}" data-v="${esc(v)}" aria-label="Remove ${esc(v)}">×</button></div>`).join('')}</div>` : ''; })()}</div>
       <div class="foot"><button class="btn pri grow" data-act="saveProfile">Save</button></div>`;
     $('#sheet .body').scrollTop = y;
     return;
@@ -303,6 +354,7 @@ function renderForm() {
         <span class="muted" style="font-size:14px">${D.lat != null ? 'Site found. The map will open here.' : 'Searching needs signal. You can also just type the address.'}</span></div>
       ${f('client', 'Client')}${f('ref', 'Reference', 'for example J231064')}${f('surveyor', 'Surveyor name and qualifications')}${f('company', 'Company name')}
       <div class="grp"><label class="lab" for="f_date">Survey date</label><input class="box" type="date" id="f_date" data-in="date" value="${esc(D.date)}"></div>
+      ${S.isNew ? '' : `<div class="grp"><button type="button" class="btn small" style="align-self:flex-start" data-act="resurvey">${S.reArm ? 'Tap again to copy ' + S.records.length + ' records into a new survey' : 'Start a resurvey from this one'}</button><span class="muted" style="font-size:14px">Copies every tree, its details and its position into a new survey dated today, ready to recheck. Work and photos are not copied.</span></div>`}
       ${S.isNew ? '' : `<button type="button" class="btn small danger" style="align-self:flex-start" data-act="deleteSurvey">${S.delArm ? 'Tap again to delete this survey and its photos' : 'Delete this survey'}</button>`}</div>
       <div class="foot"><button class="btn pri grow" data-act="saveSurvey">Save</button></div>`;
     $('#sheet .body').scrollTop = y;
@@ -313,6 +365,7 @@ function renderForm() {
   const obsRow = k => `<button type="button" class="obs ${(D[k] || []).length ? 'on' : ''} ${S.openObs === k ? 'open' : ''}" data-act="obs" data-f="${k}" aria-expanded="${S.openObs === k}"><b>${OBS[k].label}</b><span>${esc(obsText(D, k))}</span><em>${S.openObs === k ? '▾' : '▸'}</em></button>${S.openObs === k ? `<div class="obsopts"><div class="lab">Tap all that apply to the ${OBS[k].label.toLowerCase()}</div>${multi(k, OBS[k].opts, 2)}<button type="button" class="btn small" data-act="obs" data-f="${k}">Done</button></div>` : ''}`;
   sh.innerHTML = `<div class="top"><button class="link" data-act="closeForm">Cancel</button><h2>${esc(label(D))}${S.isNew ? ' · new ' + (D.kind === 'G' ? 'group' : 'tree') : ''}</h2>${!S.isNew ? `<button class="link" style="color:#B3261E" data-act="delete">${S.delArm ? 'Tap again to delete' : 'Delete'}</button>` : ''}</div>
   <div class="body">
+    ${D.recheck ? `<div class="warnbox"><b style="color:#8F3608">Carried over from the survey of ${fmtDate(D.last && D.last.date)}</b><span>Last time: ${esc([D.last && D.last.phys && 'physiological ' + D.last.phys.toLowerCase(), D.last && D.last.struct && 'structural ' + D.last.struct.toLowerCase(), D.last && D.last.stem && D.last.stem + ' mm stem', D.last && D.last.work ? 'work: ' + D.last.work : 'no work'].filter(Boolean).join(' · '))}</span><span>Check it, change what is different, then Save.</span></div>` : ''}
     ${S.isNew && last ? `<button type="button" class="btn small" data-act="copyLast">Same as last (${esc(label(last))}, ${esc(last.species || 'no species')})</button>` : ''}
     <div class="grp"><label class="lab" for="f_species">Species</label>
       <input class="box" id="f_species" data-in="species" value="${esc(D.species)}" placeholder="Start typing" autocomplete="off" style="font-size:18px;font-weight:700">
@@ -327,12 +380,10 @@ function renderForm() {
     <div class="grp"><div class="lab">Physiological condition</div>${seg('phys', CONDS, 4)}</div>
     <div class="grp"><div class="lab">Structural condition</div>${seg('struct', CONDS, 4)}</div>
     <div class="grp"><div class="lab">Observations (tap only if something is wrong)</div>${['root', 'trunk', 'crown', 'pests'].map(obsRow).join('')}</div>
-    <div class="grp"><div class="lab">Targets</div>${multi('targets', TARGETS, 3)}</div>
-    <div class="grp"><div class="lab">Risk zone</div>${seg('zone', ZONES, 3)}</div>
+    <div class="grp"><div class="lab">Surroundings${last ? ' (kept from the last tree)' : ''}</div><button type="button" class="obs ${S.openMore ? 'open' : ''}" data-act="more" aria-expanded="${!!S.openMore}"><span style="text-align:left;color:var(--ink)">${esc([(D.targets || []).length ? D.targets.join(', ') : 'No targets', D.zone ? D.zone + ' risk zone' : 'No risk zone', D.access && D.access + ' access', D.owner].filter(Boolean).join(' · '))}</span><em>${S.openMore ? '▾' : 'Change ▸'}</em></button>
+      ${S.openMore ? `<div class="obsopts"><div class="lab">Targets</div>${multi('targets', TARGETS, 3)}<div class="lab">Risk zone</div>${seg('zone', ZONES, 3)}<div class="lab">Access</div>${seg('access', ACCESS, 2, '', true)}<div class="lab">Ownership</div>${seg('owner', OWNERS, 2, '', true)}<button type="button" class="btn small" data-act="more">Done</button></div>` : ''}</div>
     <div class="grp"><label class="lab" for="f_comment">Comment</label><div class="row" style="align-items:stretch"><textarea class="box" id="f_comment" data-in="comment" rows="3">${esc(D.comment)}</textarea>${MIC ? '<button type="button" class="step" style="height:auto" data-act="mic" data-f="comment" aria-label="Dictate comment">🎤</button>' : ''}</div></div>
     <div class="grp"><div class="lab">Photos · ${S.photos.length}</div><div class="photos">${S.photos.map(p => `<div class="ph"><img src="${p.url}" alt=""><button type="button" data-act="delPhoto" data-id="${p.id}" aria-label="Remove photo">×</button></div>`).join('')}<label>Camera<input type="file" accept="image/*" capture="environment" data-file="photo" hidden></label><label>Gallery<input type="file" accept="image/*" multiple data-file="photo" hidden></label></div></div>
-    <div class="grp"><div class="lab">Access</div>${seg('access', ACCESS, 2, '', true)}</div>
-    <div class="grp"><div class="lab">Ownership</div>${seg('owner', OWNERS, 2, '', true)}</div>
     ${D.work ? `<div class="workbox"><div class="row"><b class="grow">Work needed</b><button type="button" class="link" data-act="noWork">Remove work</button></div>
       <div class="grp"><div class="lab">Task</div>${seg('work.task', TASKS, 2, 'work', true)}</div>
       <div class="grp"><div class="lab">Priority</div>${seg('work.priority', PRIORITIES, 2, 'work')}</div>
@@ -374,11 +425,28 @@ async function loadSurvey(id) {
   S.records = (await byIndex('records', 'survey', id)).sort((a, b) => (a.kind === b.kind ? a.num - b.num : a.kind < b.kind ? 1 : -1));
 }
 const ACT = {
-  async home() { S.survey = null; S.sel = null; S.place = null; S.surveys = await getAll('surveys'); S.counts = {}; for (const r of await getAll('records')) { const c = S.counts[r.surveyId] || (S.counts[r.surveyId] = { n: 0, w: 0 }); c.n++; if (r.work) c.w++; } await checkStorage(); render(); },
-  profile() { S.D = { name: '', quals: '', role: '', company: '', phone: '', email: '', ...(S.profile || {}) }; S.form = 'profile'; S.isNew = false; renderForm(); },
+  async home() { S.survey = null; S.sel = null; S.place = null; S.surveys = await getAll('surveys'); S.counts = {}; for (const r of await getAll('records')) { const c = S.counts[r.surveyId] || (S.counts[r.surveyId] = { n: 0, w: 0, u: 0 }); c.n++; if (r.work) c.w++; if ((r.updated || r.created) > (+localStorage.getItem('backup:' + r.surveyId) || 0)) c.u++; } await checkStorage(); render(); },
+  profile() { S.D = { name: '', quals: '', role: '', company: '', phone: '', email: '', ...DEF_TEXT, ...(S.profile || {}) }; S.form = 'profile'; S.isNew = false; renderForm(); },
   async saveProfile() { S.profile = S.D; localStorage.setItem('profile', JSON.stringify(S.D)); await closeForm(false); toast('Details saved'); if (!S.survey) ACT.home(); },
   newSurvey() { const p = S.profile || {}; S.D = { id: uid(), site: '', address: '', client: '', ref: '', surveyor: [p.name, p.quals].filter(Boolean).join(' '), company: p.company || '', date: today(), created: Date.now() }; S.form = 'survey'; S.isNew = true; S.addr = null; S.delArm = false; renderForm(); },
-  editSurvey() { S.D = { ...S.survey }; S.form = 'survey'; S.isNew = false; S.addr = null; S.delArm = false; renderForm(); },
+  editSurvey() { S.D = { ...S.survey }; S.form = 'survey'; S.isNew = false; S.addr = null; S.delArm = false; S.reArm = false; renderForm(); },
+  noLogo() { delete S.D.logo; renderForm(); },
+  stdText() { Object.assign(S.D, DEF_TEXT); renderForm(); toast('Standard wording put back. Tap Save to keep it.', 3500); },
+  delOpt(d) { const c = custom(); c[d.f] = (c[d.f] || []).filter(v => v !== d.v); if (!c[d.f].length) delete c[d.f]; localStorage.setItem('custom', JSON.stringify(c)); renderForm(); },
+  more() { S.openMore = !S.openMore; renderForm(); },
+  filt(d) { S.filt = d.v === 'all' ? '' : d.v; renderTrees(); },
+  // A resurvey is a copy of an earlier survey: same trees and positions, each one flagged to be rechecked.
+  async resurvey() {
+    if (!S.reArm) { S.reArm = true; return renderForm(); }
+    const old = S.survey, id = uid(), now = Date.now();
+    try {
+      await put('surveys', { ...old, id, date: today(), created: now, ref: '', prev: old.id });
+      let i = 0;
+      for (const r of S.records) await put('records', { ...JSON.parse(JSON.stringify(r)), id: uid(), surveyId: id, work: null, recheck: true, created: now + (++i), updated: 0,
+        last: { date: old.date, phys: r.phys, struct: r.struct, stem: r.stem, work: r.work ? [r.work.task, r.work.priority].filter(Boolean).join(', ') : '' } });
+    } catch (e) { return saveFailed(e); }
+    await closeForm(false); await ACT.open({ id }); toast('Resurvey started. Open each tree, check it and save.', 5000);
+  },
   async findAddr() {
     const q = (S.D.address || S.D.site || '').trim(); if (!q) return toast('Type an address or postcode first');
     toast('Searching…', 0);
@@ -487,7 +555,7 @@ const ACT = {
     await del('records', id); await closeForm(false); S.sel = null; await loadSurvey(S.survey.id); render(); toast('Deleted');
   },
   async save(d) {
-    const D = S.D; D.updated = Date.now();
+    const D = S.D; D.updated = Date.now(); delete D.recheck;
     for (const k of ['stem', 'count']) if (D[k]) D[k] = String(D[k]).replace(/[^\d]/g, '');
     try { await put('records', D); } catch (e) { return saveFailed(e); }
     if (D.species) { const rc = JSON.parse(localStorage.getItem('recent') || '[]').filter(s => s !== D.species); rc.unshift(D.species); localStorage.setItem('recent', JSON.stringify(rc.slice(0, 6))); }
@@ -497,13 +565,24 @@ const ACT = {
     toast(lab + ' saved on phone'); render(); checkStorage().then(() => { if (S.store && S.store.low) toast('Phone storage is getting low. Save a backup file from the Report tab.', 6000); });
   },
   report(d) { buildReport(d.v); },
-  async backup() {
+  async backup(d) {
     toast('Building backup…', 0);
+    const base = `${(S.survey.ref || S.survey.site || 'survey').replace(/[^\w-]+/g, '_')}_backup_${today()}`;
+    const mark = () => { localStorage.setItem('backup:' + S.survey.id, Date.now()); render(); };
     const photos = await byIndex('photos', 'survey', S.survey.id), out = [];
     for (const p of photos) out.push({ id: p.id, recordId: p.recordId, surveyId: p.surveyId, created: p.created, data: await new Promise(r => { const f = new FileReader(); f.onload = () => r(f.result); f.readAsDataURL(p.blob); }) });
-    download(`${(S.survey.ref || S.survey.site || 'survey').replace(/[^\w-]+/g, '_')}_backup_${today()}.json`, new Blob([JSON.stringify({ app: 'treesurvey', v: 1, survey: S.survey, records: S.records, photos: out })], { type: 'application/json' }));
-    localStorage.setItem('backup:' + S.survey.id, Date.now()); render();
-    toast('Backup file saved to Downloads. Email it to yourself to be safe.', 5000);
+    const json = JSON.stringify({ app: 'treesurvey', v: 1, survey: S.survey, records: S.records, photos: out });
+    // Hand the file to the phone's share sheet so it can go straight to email, Drive or WhatsApp.
+    // It is sent as a .txt file because phones refuse to share .json files. Restore accepts either.
+    if (d.v !== 'file' && navigator.canShare) {
+      const file = new File([json], base + '.txt', { type: 'text/plain' });
+      if (navigator.canShare({ files: [file] })) {
+        try { $('#toast').hidden = true; await navigator.share({ files: [file], title: 'Tree survey backup' }); mark(); return toast('Backup sent. That copy is now off the phone.', 4000); }
+        catch (e) { if (e.name === 'AbortError') return toast('Backup not sent.'); }
+      }
+    }
+    download(base + '.json', new Blob([json], { type: 'application/json' })); mark();
+    toast('Backup file saved in Downloads on this phone. Email it or move it to be safe.', 5000);
   },
   csv() {
     const H = ['ID', 'Tag', 'Common name', 'Scientific name', 'Height', 'Stem diameter (mm)', 'Number in group', 'Life stage', 'Physiological condition', 'Structural condition', 'Comments', 'Root/base', 'Trunk', 'Crown', 'Pests and diseases', 'Targets', 'Risk zone', 'Access', 'Ownership', 'Work task', 'Work priority', 'Work description', 'Latitude', 'Longitude'];
@@ -522,6 +601,7 @@ const ACT = {
 };
 document.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (!b) return; const fn = ACT[b.dataset.act]; if (S.D && ['set', 'tog', 'species', 'stem', 'copyLast', 'addWork', 'noWork', 'addOpt', 'pickAddr', 'useGps', 'mic', 'delPhoto'].includes(b.dataset.act)) { S.dirty = true; S.cancelArm = false; } if (fn) Promise.resolve(fn(b.dataset, b)).catch(err => { console.error(err); toast('Something went wrong: ' + err.message, 5000); }); });
 document.addEventListener('input', e => {
+  if (e.target.dataset.q !== undefined) { S.q = e.target.value; const rows = $('#rows'); if (rows) rows.innerHTML = listRows(filtered(), 'Nothing matches.'); return; }
   const f = e.target.dataset.in; if (!f || !S.D) return;
   setPath(S.D, f, e.target.value);
   if (f === 'species') { const m = SPECIES.find(s => s[0].toLowerCase() === e.target.value.trim().toLowerCase()); S.D.sci = m ? m[1] : ''; if (m) S.D.species = m[0]; $('#sci').textContent = S.D.sci; $('#spsug').innerHTML = m ? '' : speciesMatches(e.target.value).map(x => `<button type="button" class="item sug" data-act="species" data-v="${esc(x[0])}"><b>${esc(x[0])}</b><span class="muted" style="font-style:italic">${esc(x[1])}</span></button>`).join(''); }
@@ -533,6 +613,10 @@ document.addEventListener('change', async e => {
     if (k === 'photo') {
       for (const one of e.target.files) { const blob = await compress(one), p = { id: uid(), recordId: S.D.id, surveyId: S.D.surveyId, blob, created: Date.now() }; await put('photos', p); S.photos.push({ id: p.id, url: URL.createObjectURL(blob) }); }
       S.dirty = true; renderForm();
+    } else if (k === 'logo') {
+      const bmp = await createImageBitmap(file), sc = Math.min(1, 500 / Math.max(bmp.width, bmp.height)), c = document.createElement('canvas');
+      c.width = Math.round(bmp.width * sc); c.height = Math.round(bmp.height * sc); c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+      S.D.logo = c.toDataURL('image/png'); S.dirty = true; renderForm();
     } else if (k === 'restore') {
       const j = JSON.parse(await file.text()); if (j.app !== 'treesurvey') throw new Error('That is not a Tree Survey backup file');
       await put('surveys', j.survey); for (const r of j.records) await put('records', r);
@@ -561,7 +645,8 @@ function planHTML(recs, W, H) {
   for (let tx = Math.floor(left / T); tx * T < left + W; tx++) for (let ty = Math.floor(top / T); ty * T < top + H; ty++)
     h += `<img crossorigin="anonymous" src="${tileUrl(z, tx, ty)}" style="left:${Math.floor(tx * T - left)}px;top:${Math.floor(ty * T - top)}px;width:${Math.ceil(T) + 1}px;height:${Math.ceil(T) + 1}px" alt="">`;
   if (B.length) h += `<svg width="${W}" height="${H}" style="position:absolute;left:0;top:0" aria-hidden="true"><polygon points="${B.map(p => Math.round(p[0] - left) + ',' + Math.round(p[1] - top)).join(' ')}" fill="none" stroke="#14261C" stroke-width="5"/><polygon points="${B.map(p => Math.round(p[0] - left) + ',' + Math.round(p[1] - top)).join(' ')}" fill="none" stroke="#fff" stroke-width="2.5" stroke-dasharray="8 7"/></svg>`;
-  pts.forEach((r, i) => { h += `<div class="pin ${r.work ? 'work' : ''}" style="left:${Math.round(P[i][0] - left)}px;top:${Math.round(P[i][1] - top)}px"><i></i><span>${esc(label(r))}</span></div>`; });
+  const side = placeLabels(pts.map((r, i) => ({ x: P[i][0] - left, y: P[i][1] - top, text: label(r), pri: r.work ? 1 : 0 })), 7, 6.2, 9, 15, false);
+  pts.forEach((r, i) => { h += `<div class="pin ${r.work ? 'work' : ''} ${side[i]}" style="left:${Math.round(P[i][0] - left)}px;top:${Math.round(P[i][1] - top)}px"><i></i><span>${esc(label(r))}</span></div>`; });
   return h + '</div><p class="small" style="margin-top:2mm">Positions are approximate, placed by the surveyor on the aerial image. Circles are trees and groups with no work; diamonds have work recommended.' + (B.length ? ' The dashed line is the survey area.' : '') + ' Do not scale. Imagery © Esri, Maxar.</p>';
 }
 async function buildReport(kind) {
@@ -574,31 +659,33 @@ async function buildReport(kind) {
   const bars = rows => { const mx = Math.max(1, ...rows.map(r => r[1])); return rows.map(([k, n]) => `<div class="pbar"><span>${esc(k)}</span><div><i style="width:${n / mx * 100}%"></i></div><span>${n}</span></div>`).join(''); };
   const nT = recs.filter(r => r.kind === 'T').length, nG = recs.length - nT;
   const kv = `<table class="kv"><tr><td>Site</td><td>${esc(sv.site)}${sv.address ? '<br>' + esc(sv.address) : ''}</td></tr><tr><td>Client</td><td>${esc(sv.client)}</td></tr><tr><td>Reference</td><td>${esc(sv.ref)}</td></tr><tr><td>Surveyor</td><td>${esc(sv.surveyor)}${sv.company ? '<br>' + esc(sv.company) : ''}</td></tr>${S.profile && (S.profile.phone || S.profile.email) ? `<tr><td>Contact</td><td>${esc([S.profile.phone, S.profile.email].filter(Boolean).join(' · '))}</td></tr>` : ''}<tr><td>Survey date</td><td>${fmtDate(sv.date)}</td></tr><tr><td>Issue date</td><td>${fmtDate(today())}</td></tr></table>`;
-  const worksTable = `<table><thead><tr><th>ID</th><th>Tag</th><th>Species</th><th>Work task</th><th>Priority</th><th>Description</th></tr></thead><tbody>${works.map(r => `<tr><td>${esc(label(r))}</td><td>${esc(r.tag)}</td><td>${esc(r.species)}</td><td>${esc(r.work.task)}</td><td>${esc(r.work.priority)}</td><td>${esc(r.work.desc)}</td></tr>`).join('') || '<tr><td colspan="6">No work recommended.</td></tr>'}</tbody></table>`;
+  const P = S.profile || {}, logo = P.logo ? `<img class="logo" src="${P.logo}" alt="">` : '';
+  const paras = k => (P[k] || DEF_TEXT[k]).replace(/\{client\}/g, sv.client || 'The client').replace(/\{site\}/g, sv.site || 'this site').split(/\n\s*\n/).filter(t => t.trim()).map(t => `<p>${esc(t.trim())}</p>`).join('');
+  const defects = r => ['root', 'trunk', 'crown', 'pests'].filter(k => (r[k] || []).length).map(k => `<b>${OBS[k].label}:</b> ${esc(r[k].join(', '))}`).join('<br>') || 'None seen';
+  const worksTable = `<table class="works"><colgroup><col style="width:7%"><col style="width:7%"><col style="width:17%"><col style="width:19%"><col style="width:16%"><col></colgroup><thead><tr><th>ID</th><th>Tag</th><th>Species</th><th>Work task</th><th>Priority</th><th>Description</th></tr></thead><tbody>${works.map(r => `<tr><td>${esc(label(r))}</td><td>${esc(r.tag)}</td><td>${esc(r.species)}</td><td>${esc(r.work.task)}</td><td>${esc(r.work.priority)}</td><td>${esc(r.work.desc)}</td></tr>`).join('') || '<tr><td colspan="6">No work recommended.</td></tr>'}</tbody></table>`;
   let h;
   if (kind === 'jobs') {
-    h = `<section class="pg"><h1>Tree works job sheet</h1>${kv}<h3>${works.length} work item${works.length === 1 ? '' : 's'}</h3>${worksTable}</section>
+    h = `<section class="pg">${logo}<h1>Tree works job sheet</h1>${kv}<h3>${works.length} work item${works.length === 1 ? '' : 's'}</h3>${worksTable}</section>
       <section class="pg"><h2>Where the trees are</h2>${planHTML(works, 680, 860)}</section>
       <section><h2>Work items</h2>${works.map(r => `<div class="job"><div><h3 style="margin-top:0">${esc(label(r))} · ${esc(r.species)}${r.tag ? ' · tag ' + esc(r.tag) : ''}</h3><p><b>${esc(r.work.task)}</b> · ${esc(r.work.priority)}</p><p>${esc(r.work.desc)}</p><p class="small">${[r.stem && r.stem + ' mm stem', r.height, r.zone && r.zone + ' risk zone', r.access && 'access ' + r.access.toLowerCase()].filter(Boolean).map(esc).join(' · ')}</p><p class="small">Find it: <a href="https://www.google.com/maps?q=${r.lat.toFixed(6)},${r.lng.toFixed(6)}">google.com/maps?q=${r.lat.toFixed(6)},${r.lng.toFixed(6)}</a></p><p class="small">Done by: ____________________ Date: __________</p></div>${byRec[r.id] ? `<img src="${byRec[r.id][0]}" alt="">` : '<div></div>'}</div>`).join('')}</section>`;
   } else {
-    h = `<section class="pg cover"><div class="tag">Tree condition survey report</div><h1>${esc(sv.site)}</h1><p>${esc(sv.address)}</p>${kv}</section>
+    h = `<section class="pg cover">${logo}<div class="tag">Tree condition survey report</div><h1>${esc(sv.site)}</h1><p>${esc(sv.address)}</p>${kv}</section>
     <section class="pg"><h2>1 Summary</h2>
       <p>${esc(sv.surveyor || 'The surveyor')} inspected the trees at ${esc(sv.site)} on ${fmtDate(sv.date)}. ${recs.length} record${recs.length === 1 ? ' was' : 's were'} made: ${nT} individual tree${nT === 1 ? '' : 's'} and ${nG} group${nG === 1 ? '' : 's'}. Work is recommended for ${works.length} of them. Details are in section 4.</p>
       <h3>Work by priority</h3>${bars(PRIORITIES.map(p => [p, works.filter(r => r.work.priority === p).length]))}
       <h3>Species</h3>${bars(count(recs, r => r.species).slice(0, 12))}
       <h3>Life stage</h3>${bars(count(recs, r => r.stage))}</section>
     <section class="pg"><h2>2 Introduction</h2>
-      <p>${esc(sv.client || 'The client')} asked for a condition survey of the trees at this site. The aim is to record the condition of each tree or group, and to recommend work where a tree could harm people or damage property.</p>
-      <p>People who own or manage land have a duty to take reasonable care that their trees do not put others at risk. Regular inspection, and acting on what is found, is how that duty is normally met.</p>
+      ${paras('intro')}
       <h2 style="margin-top:8mm">3 How the survey was done</h2>
-      <p>Each tree was inspected from the ground by eye. No climbing, digging or internal testing was done. Where a tree could not be seen properly, for example because of ivy or fencing, this is noted in the schedule.</p>
-      <p>For each record the surveyor noted species, height band, stem diameter, life stage, physiological and structural condition, and any defects at the base, on the trunk and in the crown. Groups are recorded as one entry with an approximate number of trees.</p>
+      ${paras('method')}
       <h3>Work priorities</h3><table><thead><tr><th>Priority</th><th>Meaning</th></tr></thead><tbody><tr><td>Urgent</td><td>Reported to the client straight away, separately from this report.</td></tr><tr><td>Within 1 to 3 months</td><td>A tree near a heavily used area that could cause injury or serious damage.</td></tr><tr><td>Within 3 to 6 months</td><td>Work that prevents nuisance or minor damage near a heavily used area, or injury or damage in a moderately used area.</td></tr><tr><td>Within 6 to 18 months</td><td>Planned work that keeps trees healthy and safe in the longer term.</td></tr></tbody></table>
       <h3>Risk zones</h3><table><thead><tr><th>Zone</th><th>Meaning</th></tr></thead><tbody><tr><td>High</td><td>Next to buildings, roads, footpaths, car parks, gardens or other places in regular use.</td></tr><tr><td>Medium</td><td>Paths and access roads used now and then, and open grass.</td></tr><tr><td>Low</td><td>Woodland or fenced areas with little access and nothing nearby to hit.</td></tr></tbody></table>
-      <p style="margin-top:4mm" class="small">This report records what could be seen on the day. Trees change, so the findings should be treated as valid for no more than 12 months, and trees should be checked again after severe weather. The client should check that the survey area and risk zones match their own understanding of the site.</p></section>
+      <div style="margin-top:4mm" class="small">${paras('limits')}</div></section>
     <section class="pg"><h2>4 Recommended work</h2>${worksTable}</section>
-    <section class="pg wide"><h2>Appendix A: survey schedule</h2><table class="sched"><thead><tr><th>ID</th><th>Tag</th><th>Common name</th><th>Scientific name</th><th>Height</th><th>Stem (mm)</th><th>Life stage</th><th>Phys.</th><th>Struct.</th><th>Comments</th><th>Root / base</th><th>Trunk</th><th>Crown</th><th>Pests and diseases</th><th>Targets</th><th>Risk zone</th><th>Access</th><th>Owner</th></tr></thead><tbody>
-      ${recs.map(r => `<tr><td>${esc(label(r))}</td><td>${esc(r.tag)}</td><td>${esc(r.species)}${r.kind === 'G' && r.count ? ' (' + esc(r.count) + ')' : ''}</td><td><i>${esc(r.sci)}</i></td><td>${esc(r.height)}</td><td>${esc(r.stem)}</td><td>${esc(r.stage)}</td><td>${esc(r.phys)}</td><td>${esc(r.struct)}</td><td>${esc(r.comment)}</td><td>${esc(obsText(r, 'root'))}</td><td>${esc(obsText(r, 'trunk'))}</td><td>${esc(obsText(r, 'crown'))}</td><td>${esc(obsText(r, 'pests'))}</td><td>${esc(r.targets.join(', '))}</td><td>${esc(r.zone)}</td><td>${esc(r.access)}</td><td>${esc(r.owner)}</td></tr>`).join('')}</tbody></table></section>
+    <section class="pg wide"><h2>Appendix A: survey schedule</h2><table class="sched"><colgroup><col style="width:4%"><col style="width:4%"><col style="width:12%"><col style="width:6%"><col style="width:5%"><col style="width:7%"><col style="width:5%"><col style="width:5%"><col style="width:17%"><col><col style="width:9%"><col style="width:5%"><col style="width:5%"><col style="width:5%"></colgroup><thead><tr><th>ID</th><th>Tag</th><th>Species</th><th>Height</th><th>Stem (mm)</th><th>Life stage</th><th>Phys. cond.</th><th>Struct. cond.</th><th>Defects seen</th><th>Comments</th><th>Targets</th><th>Risk zone</th><th>Access</th><th>Owner</th></tr></thead><tbody>
+      ${recs.map(r => `<tr><td class="nw">${esc(label(r))}</td><td>${esc(r.tag)}</td><td>${esc(r.species)}${r.kind === 'G' && r.count ? ' (' + esc(r.count) + ' trees)' : ''}${r.sci ? '<br><i>' + esc(r.sci) + '</i>' : ''}</td><td class="nw">${esc(r.height)}</td><td>${esc(r.stem)}</td><td>${esc(r.stage)}</td><td>${esc(r.phys)}</td><td>${esc(r.struct)}</td><td>${defects(r)}</td><td>${esc(r.comment)}</td><td>${esc((r.targets || []).join(', '))}</td><td>${esc(r.zone)}</td><td>${esc(r.access)}</td><td>${esc(r.owner)}</td></tr>`).join('')}</tbody></table>
+      <p class="small" style="margin-top:2mm">Phys. cond. is physiological condition (health). Struct. cond. is structural condition. Defects seen lists only what was found at the root or base, on the trunk, in the crown, and any pests or diseases.</p></section>
     <section class="pg"><h2>Appendix B: survey plan</h2>${planHTML(recs, 680, 860)}</section>
     <section><h2>Appendix C: photographs</h2><div class="shots">${works.filter(r => byRec[r.id]).map(r => byRec[r.id].slice(0, 2).map(u => `<div class="shot"><h3>${esc(label(r))} · ${esc(r.species)} · ${esc(r.work.task)}</h3><img src="${u}" alt=""></div>`).join('')).join('') || '<p>No photographs were taken of trees with work.</p>'}</div></section>`;
   }

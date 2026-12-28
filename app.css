@@ -38,10 +38,16 @@ button{cursor:pointer}
 .fab{align-self:flex-end;width:48px;height:48px;border-radius:50%;border:0;background:#fff;box-shadow:0 2px 8px rgba(0,0,0,.35);font-size:20px}
 .hint{align-self:flex-start;font-size:13px;font-weight:600;background:#fff;border-radius:8px;padding:6px 10px;box-shadow:0 1px 4px rgba(0,0,0,.3)}
 /* map pins */
-.pin{position:absolute;display:flex;align-items:center;gap:5px;transform:translate(-10px,-10px);white-space:nowrap}
-.pin i{width:20px;height:20px;border-radius:50%;background:var(--green);border:3px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.5)}
+.pin{position:absolute;width:0;height:0;white-space:nowrap}
+.pin i{position:absolute;left:-10px;top:-10px;width:20px;height:20px;border-radius:50%;background:var(--green);border:3px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.5)}
 .pin.work i{border-radius:4px;transform:rotate(45deg);background:var(--work)}
-.pin span{font-size:12px;font-weight:700;background:#fff;border-radius:6px;padding:2px 6px;box-shadow:0 1px 3px rgba(0,0,0,.35)}
+.pin span{position:absolute;left:15px;top:-10px;line-height:16px;font-size:12px;font-weight:700;background:#fff;border-radius:6px;padding:2px 6px;box-shadow:0 1px 3px rgba(0,0,0,.35)}
+.pin.l span{left:auto;right:15px}
+.pin.t span{left:0;top:auto;bottom:13px;transform:translateX(-50%)}
+.pin.b span{left:0;top:13px;transform:translateX(-50%)}
+.pin.h:not(.sel) span{display:none}
+.pin.todo i{background:#fff;border-color:var(--green)}
+.pin.todo.work i{border-color:var(--work)}
 .pin.sel span{background:var(--ink);color:#fff}
 .pin.sel i{box-shadow:0 0 0 3px var(--ink)}
 /* list */
@@ -107,7 +113,12 @@ textarea.box{resize:none;line-height:1.35}
   #print th{background:#E7EEE9;font-weight:700}
   #print thead{display:table-header-group}
   #print tr{break-inside:avoid}
-  #print .sched{font-size:7pt}
+  #print .sched{font-size:7.5pt;table-layout:fixed}
+  #print .works{table-layout:fixed}
+  #print td{overflow-wrap:break-word}
+  #print .nw{white-space:nowrap}
+  #print .logo{max-height:30mm;max-width:80mm;align-self:flex-start;margin-bottom:6mm;display:block}
+  #print .small p{font-size:8.5pt}
   #print .kv td:first-child{width:38mm;font-weight:700;background:#F2F5F2}
   #print .cover{height:250mm;display:flex;flex-direction:column;justify-content:center;gap:6mm}
   #print .cover .tag{font-size:12pt;color:#17603A;font-weight:700;letter-spacing:.04em;text-transform:uppercase}
@@ -115,9 +126,11 @@ textarea.box{resize:none;line-height:1.35}
   #print .pbar i{display:block;height:4mm;background:#17603A;min-width:1px}
   #print .plan{position:relative;overflow:hidden;border:1px solid #666;margin:0 auto;background:#dde3da}
   #print .plan img{position:absolute;width:256px;height:256px}
-  #print .plan .pin span{font-size:8pt;padding:1px 4px}
-  #print .plan .pin i{width:14px;height:14px;border-width:2px}
-  #print .plan .pin{transform:translate(-7px,-7px)}
+  #print .plan .pin span{font-size:8pt;padding:1px 4px;line-height:13px;left:11px;top:-7.5px}
+  #print .plan .pin.l span{left:auto;right:11px}
+  #print .plan .pin.t span{left:0;top:auto;bottom:10px}
+  #print .plan .pin.b span{left:0;top:10px}
+  #print .plan .pin i{width:14px;height:14px;border-width:2px;left:-7px;top:-7px}
   #print .pin i,#print .pin span,#print th,#print .pbar i,#print .kv td{-webkit-print-color-adjust:exact;print-color-adjust:exact}
   #print .shots{display:grid;grid-template-columns:1fr 1fr;gap:5mm 6mm;align-items:start}
   #print .shot{break-inside:avoid}
@@ -136,3 +149,4 @@ textarea.box{resize:none;line-height:1.35}
 .item.sv{flex-direction:row;align-items:center;gap:10px;padding:14px}
 .chev{font-size:26px;color:var(--mute);flex:none;line-height:1}
 .step.listening{background:var(--work);border-color:var(--work);color:#fff}
+.chip[aria-pressed="true"]{background:var(--ink);color:#fff}
