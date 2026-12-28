@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = 9; // keep in step with VERSION in sw.js
+const APP_VERSION = 10; // keep in step with VERSION in sw.js
 /* Tree Survey: first test version. Everything is stored on the phone (IndexedDB). No server. */
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -72,8 +72,9 @@ function saveFailed(err) {
 
 /* ---------- small UI helpers ---------- */
 let toastT;
-function toast(msg, ms = 2500) {
+function toast(msg, ms = 2500, act, actLabel) {
   const t = $('#toast'); t.textContent = msg; t.hidden = false;
+  if (act) t.insertAdjacentHTML('beforeend', ` <button class="link" style="color:#fff;min-height:32px" data-act="${act}">${actLabel}</button>`);
   clearTimeout(toastT); if (ms) toastT = setTimeout(() => { t.hidden = true; }, ms);
 }
 function download(name, blob) {
@@ -94,7 +95,10 @@ const DEF_TEXT = {
   method: 'Each tree was inspected from the ground by eye. No climbing, digging or internal testing was done. Where a tree could not be seen properly, for example because of ivy or fencing, this is noted in the schedule.\n\nFor each record the surveyor noted species, height band, stem diameter, life stage, physiological and structural condition, and any defects at the base, on the trunk and in the crown. Groups are recorded as one entry with an approximate number of trees.',
   limits: 'This report records what could be seen on the day. Trees change, so the findings should be treated as valid for no more than 12 months, and trees should be checked again after severe weather. The client should check that the survey area and risk zones match their own understanding of the site.'
 };
-const FIELD_NAMES = { height: 'Height', stage: 'Life stage', access: 'Access', owner: 'Ownership', 'work.task': 'Work task', root: 'Root or base', trunk: 'Trunk', crown: 'Crown', pests: 'Pests and diseases', targets: 'Targets' };
+const CONSTRAINTS = ['Tree Preservation Order', 'Conservation area', 'Nesting birds', 'Possible bat roost', 'Overhead cables', 'Underground services'];
+const REINSPECT = ['6 months', '12 months', '18 months', '2 years', '3 years'];
+const dueDate = sv => { const m = { '6 months': 6, '12 months': 12, '18 months': 18, '2 years': 24, '3 years': 36 }[sv.reinspect]; if (!m || !sv.date) return ''; const d = new Date(sv.date + 'T12:00:00'); d.setMonth(d.getMonth() + m); return d.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' }); };
+const FIELD_NAMES = { constraints: 'Constraints', height: 'Height', stage: 'Life stage', access: 'Access', owner: 'Ownership', 'work.task': 'Work task', root: 'Root or base', trunk: 'Trunk', crown: 'Crown', pests: 'Pests and diseases', targets: 'Targets' };
 // Choose a side for each label (right, left, below, above) so labels do not sit on pins or on each other.
 function placeLabels(items, r, cw, pad, lh, hide) {
   const pinB = items.map(p => [p.x - r, p.y - r, p.x + r, p.y + r]), placed = [], out = items.map(() => '');
@@ -124,12 +128,15 @@ function initMap() {
 }
 function drawPins() {
   pins.clearLayers(); bnd.clearLayers();
-  const drawing = S.place && S.place.mode === 'boundary', bp = drawing ? S.place.pts : (S.survey.boundary || []);
+  const drawing = S.place && S.place.mode === 'boundary', sb = S.survey.boundary || [];
+  if (drawing && S.place.rec && sb.length) L.polygon(sb, { color: '#fff', weight: 2, dashArray: '8 7', fill: false, interactive: false }).addTo(bnd);
+  const bp = drawing ? S.place.pts : sb;
   if (bp.length) {
     const mk = st => (drawing ? L.polyline(bp, st) : L.polygon(bp, st)).addTo(bnd);
     mk({ color: '#14261C', weight: 6, fill: false, interactive: false }); mk({ color: '#fff', weight: 3, dashArray: '8 7', fill: false, interactive: false });
     if (drawing) bp.forEach(p => L.circleMarker(p, { radius: 5, color: '#14261C', weight: 2, fillColor: '#fff', fillOpacity: 1, interactive: false }).addTo(bnd));
   }
+  for (const r of S.records) if (r.area && r.area.length > 2 && !(drawing && S.place.rec === r.id)) L.polygon(r.area, { color: '#fff', weight: 2, dashArray: '4 4', fillColor: r.work ? '#B8470A' : '#17603A', fillOpacity: 0.25, interactive: false }).addTo(bnd);
   const vis = S.records.filter(r => r.lat != null), pt = vis.map(r => map.latLngToContainerPoint([r.lat, r.lng]));
   // Labels that would overlap are hidden until you zoom in. The selected tree always shows its label.
   const side = placeLabels(vis.map((r, i) => ({ x: pt[i].x, y: pt[i].y, text: label(r), pri: (S.sel === r.id ? 2 : 0) + (r.work ? 1 : 0), keep: S.sel === r.id })), 10, 7.5, 12, 20, true);
@@ -204,7 +211,10 @@ function renderHome() {
       <span class="muted">${[s.client && 'Client: ' + s.client, s.ref && 'Ref: ' + s.ref].filter(Boolean).map(esc).join(' · ') || 'No client or reference yet'}</span>
       <span class="muted">${fmtDate(s.date)} · ${c.n} record${c.n === 1 ? '' : 's'}${c.w ? ' · ' + c.w + ' with work' : ''}${s.prev ? ' · resurvey' : ''}</span>
       ${c.u ? `<span style="color:#8F3608;font-weight:600;font-size:14px">${c.u} not in a backup yet</span>` : ''}</span><span class="chev">›</span></button>`; };
+  const tot = Object.values(S.counts || {}).reduce((a, c) => a + (c.u || 0), 0), ios = /iPad|iPhone|iPod/.test(navigator.userAgent), installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
   $('#page').innerHTML = `
+    ${ios && !installed ? '<div class="warnbox"><b style="color:#8F3608">Add this app to your home screen</b><span>In Safari tap the Share button, then Add to Home Screen, and open the app from there. Otherwise an iPhone can clear saved surveys after about a week without use.</span></div>' : ''}
+    ${tot ? `<div class="warnbox"><b style="color:#8F3608">${tot} record${tot === 1 ? ' is' : 's are'} only on this phone</b><span>Open the survey, go to Report and send a backup, so a lost or broken phone does not lose the work.</span></div>` : ''}
     ${p ? '' : '<button class="warnbox" style="text-align:left" data-act="profile"><b style="color:#8F3608">Add your details first</b><span>Your name and company go on every report. Enter them once and they are remembered.</span></button>'}
     <div class="sect"><h2>Surveys on this phone</h2><span class="muted">${list.length || ''}</span></div>
     <button class="btn pri" data-act="newSurvey">+ Start a new survey</button>
@@ -212,7 +222,7 @@ function renderHome() {
     <div class="sect" style="margin-top:10px"><h2>This phone</h2></div>
     <div class="card">
       ${S.store ? `<span>Using ${mb(S.store.used)} of about ${mb(S.store.quota)} of space.</span>` : ''}
-      ${S.store && !S.store.persisted ? '<span class="muted" style="font-size:14px">Tip: add this app to your home screen so the phone keeps its data.</span>' : ''}
+      ${!installed && !ios ? '<span class="muted" style="font-size:14px">Tip: add this app to your home screen (browser menu, then Install or Add to Home screen) so the phone keeps its data.</span>' : ''}
       <label class="btn small" style="align-self:flex-start">Bring back a survey from a backup file<input type="file" accept=".json,.txt,application/json,text/plain" data-file="restore" hidden></label>
       <span class="muted" style="font-size:13px">App version ${APP_VERSION}${navigator.onLine ? '' : ' · no signal'}</span>
     </div>`;
@@ -221,17 +231,17 @@ function renderMapOverlay() {
   const r = S.records.find(x => x.id === S.sel);
   let h = '';
   if (S.place && S.place.mode === 'boundary') {
-    const n = S.place.pts.length;
-    h = `<div class="hint">Move the map so the ring is on a corner of the survey area, then tap Add corner. Go round the edge in order. ${n} corner${n === 1 ? '' : 's'} so far.</div>
+    const n = S.place.pts.length, gr = S.place.rec && S.records.find(x => x.id === S.place.rec);
+    h = `<div class="hint">Move the map so the ring is on a corner of ${gr ? 'group ' + label(gr) : 'the survey area'}, then tap Add corner. Go round the edge in order. ${n} corner${n === 1 ? '' : 's'} so far.</div>
       <div class="row"><button class="btn pri" style="flex:2" data-act="corner">+ Add corner</button><button class="btn grow" data-act="undoCorner">Undo</button></div>
-      <div class="row"><button class="btn grow" data-act="cancelPlace">Cancel</button>${S.survey.boundary ? '<button class="btn grow danger" data-act="clearBoundary">Remove</button>' : ''}<button class="btn grow" data-act="doneBoundary">Finish</button></div>`;
+      <div class="row"><button class="btn grow" data-act="cancelPlace">Cancel</button>${(gr ? gr.area : S.survey.boundary) ? '<button class="btn grow danger" data-act="clearBoundary">Remove</button>' : ''}<button class="btn grow" data-act="doneBoundary">Finish</button></div>`;
   } else if (S.place) {
     h = `<div class="hint">Move the map until the ring sits on the ${S.place.kind === 'G' ? 'group' : 'tree'}</div>
       <div class="row"><button class="btn grow" data-act="cancelPlace">Cancel</button><button class="btn pri" style="flex:2" data-act="placeHere">${S.place.mode === 'move' ? 'Move here' : 'Place here'}</button></div>`;
   } else {
     h = `<div class="row" style="justify-content:space-between;align-items:flex-end;pointer-events:none"><span class="hint" id="gpsacc" style="pointer-events:auto">${S.gps ? 'GPS ±' + Math.round(S.gps.acc) + ' m' : 'Waiting for GPS'}</span><span class="grow"></span><button class="hint" data-act="boundary" style="pointer-events:auto;border:0;min-height:44px;align-self:flex-end">${S.survey.boundary ? 'Edit survey area' : 'Draw survey area'}</button><button class="fab" data-act="locate" aria-label="Go to my position" style="pointer-events:auto">◎</button></div>`;
     if (r) h += `<div class="card">
-        <div class="row"><span class="id" style="font-size:20px">${esc(label(r))}</span><b class="grow">${esc(r.species || 'No species yet')}</b><button class="link" data-act="move">Move pin</button></div>
+        <div class="row"><span class="id" style="font-size:20px">${esc(label(r))}</span><b class="grow">${esc(r.species || 'No species yet')}</b>${r.kind === 'G' ? `<button class="link" data-act="boundary" data-id="${r.id}">${r.area ? 'Edit outline' : 'Draw outline'}</button>` : ''}<button class="link" data-act="move">Move pin</button></div>
         <div class="chips">${[r.stem && r.stem + ' mm', r.height, r.phys && r.phys + ' / ' + (r.struct || '?'), r.zone && r.zone + ' risk zone'].filter(Boolean).map(c => `<span class="chip">${esc(c)}</span>`).join('')}</div>
         ${r.work ? `<div class="workline">${esc(r.work.task || 'Work')}${r.work.desc ? ': ' + esc(r.work.desc) : ''} · ${esc(r.work.priority)}</div>` : ''}
         <button class="btn small" data-act="edit" data-id="${r.id}">Open record</button></div>`;
@@ -277,6 +287,7 @@ async function renderReportTab() {
     ${checks.length ? `<div class="warnbox"><b style="color:#8F3608">${checks.length} thing${checks.length === 1 ? '' : 's'} to fix before sending</b>${checks.slice(0, 12).map(c => `<div class="row"><span class="grow"><span class="id">${esc(c.label)}</span> ${esc(c.msg)}</span><button class="link" data-act="edit" data-id="${c.id}">Fix</button></div>`).join('')}${checks.length > 12 ? `<span class="muted">and ${checks.length - 12} more</span>` : ''}</div>` : (S.records.length ? '<div class="card"><b>Nothing missing. Ready to create the report.</b></div>' : '')}
     <button class="btn pri" data-act="report" data-v="full">Create PDF report</button>
     <button class="btn" data-act="report" data-v="jobs">Contractor job sheet</button>
+    <button class="btn small" data-act="allPhotos" aria-pressed="${!!S.survey.allPhotos}">Photos in the report: ${S.survey.allPhotos ? 'every tree that has photos' : 'trees with work only'} (tap to change)</button>
     <p class="muted" style="margin:0;font-size:14px">Both open the print screen. Choose "Save as PDF" as the printer.</p>
     <div class="card"><div class="lab">Where things stand</div>
       ${line(true, `${S.records.length} record${S.records.length === 1 ? '' : 's'} and ${photos.length} photo${photos.length === 1 ? '' : 's'} are saved on this phone.`)}
@@ -289,6 +300,7 @@ async function renderReportTab() {
       <button class="btn small" data-act="backup">Send a backup (email, Drive, WhatsApp)</button>
       <button class="btn small" data-act="backup" data-v="file">Save the backup on this phone instead</button>
       <button class="btn small" data-act="csv">Download the schedule as a spreadsheet</button>
+      <button class="btn small" data-act="kml">Download a map file (KML, for Google Earth and mapping software)</button>
       <button class="btn small" data-act="tiles">Download this map area for use without signal</button>
       <button class="btn small" data-act="editSurvey">Edit survey details</button>
       ${S.store ? `<span class="muted" style="font-size:14px">Using ${mb(S.store.used)} of about ${mb(S.store.quota)}. ${photos.length} photo${photos.length === 1 ? '' : 's'} stored.${S.store.low ? ' Space is running low: save a backup file.' : ''}</span>` : ''}
@@ -316,7 +328,7 @@ function newRecord(kind, c) {
   const last = [...S.records].sort((a, b) => b.created - a.created)[0];
   const num = Math.max(0, ...S.records.filter(r => r.kind === kind).map(r => r.num)) + 1;
   return { id: uid(), surveyId: S.survey.id, kind, num, tag: '', species: '', sci: '', height: '', stem: '', stage: '', phys: '', struct: '', count: '',
-    root: [], trunk: [], crown: [], pests: [], targets: last ? [...last.targets] : [], zone: last ? last.zone : '', access: last ? last.access : 'Good', owner: last ? last.owner : 'Client',
+    root: [], trunk: [], crown: [], pests: [], constraints: last ? (last.constraints || []).filter(c => c === CONSTRAINTS[0] || c === CONSTRAINTS[1]) : [], targets: last ? [...last.targets] : [], zone: last ? last.zone : '', access: last ? last.access : 'Good', owner: last ? last.owner : 'Client',
     comment: '', lat: c.lat, lng: c.lng, work: null, created: Date.now() };
 }
 async function openForm(rec, isNew) {
@@ -354,6 +366,9 @@ function renderForm() {
         <span class="muted" style="font-size:14px">${D.lat != null ? 'Site found. The map will open here.' : 'Searching needs signal. You can also just type the address.'}</span></div>
       ${f('client', 'Client')}${f('ref', 'Reference', 'for example J231064')}${f('surveyor', 'Surveyor name and qualifications')}${f('company', 'Company name')}
       <div class="grp"><label class="lab" for="f_date">Survey date</label><input class="box" type="date" id="f_date" data-in="date" value="${esc(D.date)}"></div>
+      <div class="grp"><div class="lab">Inspect the trees again in</div>${seg('reinspect', REINSPECT, 3)}</div>
+      ${S.isNew ? '' : `<div class="grp"><label class="btn small" style="align-self:flex-start">Add trees from a spreadsheet (CSV)<input type="file" accept=".csv,text/csv" data-file="csv" hidden></label><span class="muted" style="font-size:14px">For a site you already have records for. The file needs columns for latitude and longitude; species, tag and stem diameter are picked up if present. Each tree comes in flagged to recheck.</span></div>`}
+      ${!S.isNew && ['T', 'G'].some(k => { const a = S.records.filter(r => r.kind === k); return a.length && Math.max(...a.map(r => r.num)) > a.length; }) ? `<button type="button" class="btn small" style="align-self:flex-start" data-act="renumber">${S.numArm ? 'Tap again to renumber' : 'Renumber records to close gaps'}</button>` : ''}
       ${S.isNew ? '' : `<div class="grp"><button type="button" class="btn small" style="align-self:flex-start" data-act="resurvey">${S.reArm ? 'Tap again to copy ' + S.records.length + ' records into a new survey' : 'Start a resurvey from this one'}</button><span class="muted" style="font-size:14px">Copies every tree, its details and its position into a new survey dated today, ready to recheck. Work and photos are not copied.</span></div>`}
       ${S.isNew ? '' : `<button type="button" class="btn small danger" style="align-self:flex-start" data-act="deleteSurvey">${S.delArm ? 'Tap again to delete this survey and its photos' : 'Delete this survey'}</button>`}</div>
       <div class="foot"><button class="btn pri grow" data-act="saveSurvey">Save</button></div>`;
@@ -365,7 +380,7 @@ function renderForm() {
   const obsRow = k => `<button type="button" class="obs ${(D[k] || []).length ? 'on' : ''} ${S.openObs === k ? 'open' : ''}" data-act="obs" data-f="${k}" aria-expanded="${S.openObs === k}"><b>${OBS[k].label}</b><span>${esc(obsText(D, k))}</span><em>${S.openObs === k ? '▾' : '▸'}</em></button>${S.openObs === k ? `<div class="obsopts"><div class="lab">Tap all that apply to the ${OBS[k].label.toLowerCase()}</div>${multi(k, OBS[k].opts, 2)}<button type="button" class="btn small" data-act="obs" data-f="${k}">Done</button></div>` : ''}`;
   sh.innerHTML = `<div class="top"><button class="link" data-act="closeForm">Cancel</button><h2>${esc(label(D))}${S.isNew ? ' · new ' + (D.kind === 'G' ? 'group' : 'tree') : ''}</h2>${!S.isNew ? `<button class="link" style="color:#B3261E" data-act="delete">${S.delArm ? 'Tap again to delete' : 'Delete'}</button>` : ''}</div>
   <div class="body">
-    ${D.recheck ? `<div class="warnbox"><b style="color:#8F3608">Carried over from the survey of ${fmtDate(D.last && D.last.date)}</b><span>Last time: ${esc([D.last && D.last.phys && 'physiological ' + D.last.phys.toLowerCase(), D.last && D.last.struct && 'structural ' + D.last.struct.toLowerCase(), D.last && D.last.stem && D.last.stem + ' mm stem', D.last && D.last.work ? 'work: ' + D.last.work : 'no work'].filter(Boolean).join(' · '))}</span><span>Check it, change what is different, then Save.</span></div>` : ''}
+    ${D.recheck ? `<div class="warnbox"><b style="color:#8F3608">${D.last ? 'Carried over from the survey of ' + fmtDate(D.last.date) : 'Brought in from a spreadsheet'}</b><span>${D.last ? 'Last time: ' : ''}${esc(!D.last ? 'Nothing here has been checked on site yet.' : [D.last && D.last.phys && 'physiological ' + D.last.phys.toLowerCase(), D.last && D.last.struct && 'structural ' + D.last.struct.toLowerCase(), D.last && D.last.stem && D.last.stem + ' mm stem', D.last && D.last.work ? 'work: ' + D.last.work : 'no work'].filter(Boolean).join(' · '))}</span><span>Check it, change what is different, then Save.</span></div>` : ''}
     ${S.isNew && last ? `<button type="button" class="btn small" data-act="copyLast">Same as last (${esc(label(last))}, ${esc(last.species || 'no species')})</button>` : ''}
     <div class="grp"><label class="lab" for="f_species">Species</label>
       <input class="box" id="f_species" data-in="species" value="${esc(D.species)}" placeholder="Start typing" autocomplete="off" style="font-size:18px;font-weight:700">
@@ -380,8 +395,8 @@ function renderForm() {
     <div class="grp"><div class="lab">Physiological condition</div>${seg('phys', CONDS, 4)}</div>
     <div class="grp"><div class="lab">Structural condition</div>${seg('struct', CONDS, 4)}</div>
     <div class="grp"><div class="lab">Observations (tap only if something is wrong)</div>${['root', 'trunk', 'crown', 'pests'].map(obsRow).join('')}</div>
-    <div class="grp"><div class="lab">Surroundings${last ? ' (kept from the last tree)' : ''}</div><button type="button" class="obs ${S.openMore ? 'open' : ''}" data-act="more" aria-expanded="${!!S.openMore}"><span style="text-align:left;color:var(--ink)">${esc([(D.targets || []).length ? D.targets.join(', ') : 'No targets', D.zone ? D.zone + ' risk zone' : 'No risk zone', D.access && D.access + ' access', D.owner].filter(Boolean).join(' · '))}</span><em>${S.openMore ? '▾' : 'Change ▸'}</em></button>
-      ${S.openMore ? `<div class="obsopts"><div class="lab">Targets</div>${multi('targets', TARGETS, 3)}<div class="lab">Risk zone</div>${seg('zone', ZONES, 3)}<div class="lab">Access</div>${seg('access', ACCESS, 2, '', true)}<div class="lab">Ownership</div>${seg('owner', OWNERS, 2, '', true)}<button type="button" class="btn small" data-act="more">Done</button></div>` : ''}</div>
+    <div class="grp"><div class="lab">Surroundings${last ? ' (kept from the last tree)' : ''}</div><button type="button" class="obs ${S.openMore ? 'open' : ''}" data-act="more" aria-expanded="${!!S.openMore}"><span style="text-align:left;color:var(--ink)">${esc([(D.targets || []).length ? D.targets.join(', ') : 'No targets', D.zone ? D.zone + ' risk zone' : 'No risk zone', D.access && D.access + ' access', D.owner, ...(D.constraints || [])].filter(Boolean).join(' · '))}</span><em>${S.openMore ? '▾' : 'Change ▸'}</em></button>
+      ${S.openMore ? `<div class="obsopts"><div class="lab">Targets</div>${multi('targets', TARGETS, 3)}<div class="lab">Risk zone</div>${seg('zone', ZONES, 3)}<div class="lab">Access</div>${seg('access', ACCESS, 2, '', true)}<div class="lab">Ownership</div>${seg('owner', OWNERS, 2, '', true)}<div class="lab">Constraints on work (tap any that apply)</div>${multi('constraints', CONSTRAINTS, 2)}<button type="button" class="btn small" data-act="more">Done</button></div>` : ''}</div>
     <div class="grp"><label class="lab" for="f_comment">Comment</label><div class="row" style="align-items:stretch"><textarea class="box" id="f_comment" data-in="comment" rows="3">${esc(D.comment)}</textarea>${MIC ? '<button type="button" class="step" style="height:auto" data-act="mic" data-f="comment" aria-label="Dictate comment">🎤</button>' : ''}</div></div>
     <div class="grp"><div class="lab">Photos · ${S.photos.length}</div><div class="photos">${S.photos.map(p => `<div class="ph"><img src="${p.url}" alt=""><button type="button" data-act="delPhoto" data-id="${p.id}" aria-label="Remove photo">×</button></div>`).join('')}<label>Camera<input type="file" accept="image/*" capture="environment" data-file="photo" hidden></label><label>Gallery<input type="file" accept="image/*" multiple data-file="photo" hidden></label></div></div>
     ${D.work ? `<div class="workbox"><div class="row"><b class="grow">Work needed</b><button type="button" class="link" data-act="noWork">Remove work</button></div>
@@ -428,8 +443,27 @@ const ACT = {
   async home() { S.survey = null; S.sel = null; S.place = null; S.surveys = await getAll('surveys'); S.counts = {}; for (const r of await getAll('records')) { const c = S.counts[r.surveyId] || (S.counts[r.surveyId] = { n: 0, w: 0, u: 0 }); c.n++; if (r.work) c.w++; if ((r.updated || r.created) > (+localStorage.getItem('backup:' + r.surveyId) || 0)) c.u++; } await checkStorage(); render(); },
   profile() { S.D = { name: '', quals: '', role: '', company: '', phone: '', email: '', ...DEF_TEXT, ...(S.profile || {}) }; S.form = 'profile'; S.isNew = false; renderForm(); },
   async saveProfile() { S.profile = S.D; localStorage.setItem('profile', JSON.stringify(S.D)); await closeForm(false); toast('Details saved'); if (!S.survey) ACT.home(); },
-  newSurvey() { const p = S.profile || {}; S.D = { id: uid(), site: '', address: '', client: '', ref: '', surveyor: [p.name, p.quals].filter(Boolean).join(' '), company: p.company || '', date: today(), created: Date.now() }; S.form = 'survey'; S.isNew = true; S.addr = null; S.delArm = false; renderForm(); },
-  editSurvey() { S.D = { ...S.survey }; S.form = 'survey'; S.isNew = false; S.addr = null; S.delArm = false; S.reArm = false; renderForm(); },
+  newSurvey() { const p = S.profile || {}; S.D = { id: uid(), site: '', address: '', client: '', ref: '', surveyor: [p.name, p.quals].filter(Boolean).join(' '), company: p.company || '', date: today(), reinspect: '12 months', created: Date.now() }; S.form = 'survey'; S.isNew = true; S.addr = null; S.delArm = false; renderForm(); },
+  editSurvey() { S.D = { ...S.survey }; S.form = 'survey'; S.isNew = false; S.addr = null; S.delArm = false; S.reArm = false; S.numArm = false; renderForm(); },
+  async renumber() {
+    if (!S.numArm) { S.numArm = true; return renderForm(); }
+    try { for (const k of ['T', 'G']) { let n = 0; for (const r of S.records.filter(x => x.kind === k).sort((a, b) => a.num - b.num)) { n++; if (r.num !== n) { r.num = n; r.updated = Date.now(); await put('records', r); } } } } catch (e) { return saveFailed(e); }
+    S.numArm = false; renderForm(); toast('Records renumbered');
+  },
+  async allPhotos() { S.survey.allPhotos = !S.survey.allPhotos; try { await put('surveys', S.survey); } catch (e) { saveFailed(e); } render(); },
+  async undo() {
+    const u = S.undo; S.undo = null; $('#toast').hidden = true; if (!u || !S.survey || u.rec.surveyId !== S.survey.id) return;
+    try { await put('records', u.rec); for (const p of u.photos) await put('photos', p); } catch (e) { return saveFailed(e); }
+    await loadSurvey(S.survey.id); S.sel = u.rec.id; render(); toast(label(u.rec) + ' is back');
+  },
+  kml() {
+    const x = t => esc(t), pts = S.records.filter(r => r.lat != null);
+    const body = pts.map(r => `<Placemark><name>${x(label(r))}</name><description>${x([r.species, r.tag && 'tag ' + r.tag, r.stem && r.stem + ' mm', r.height, r.phys && 'physiological ' + r.phys, r.struct && 'structural ' + r.struct, r.work && 'WORK: ' + [r.work.task, r.work.priority].filter(Boolean).join(', '), r.comment].filter(Boolean).join('; '))}</description><Point><coordinates>${r.lng},${r.lat},0</coordinates></Point></Placemark>`).join('');
+    const poly = (n, a) => `<Placemark><name>${x(n)}</name><Polygon><outerBoundaryIs><LinearRing><coordinates>${[...a, a[0]].map(p => p[1] + ',' + p[0] + ',0').join(' ')}</coordinates></LinearRing></outerBoundaryIs></Polygon></Placemark>`;
+    const areas = (S.survey.boundary ? poly('Survey area', S.survey.boundary) : '') + S.records.filter(r => r.area).map(r => poly(label(r) + ' outline', r.area)).join('');
+    download(`${(S.survey.ref || S.survey.site || 'survey').replace(/[^\w-]+/g, '_')}_trees.kml`, new Blob([`<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>${x(S.survey.site || 'Tree survey')}</name>${body}${areas}</Document></kml>`], { type: 'application/vnd.google-earth.kml+xml' }));
+    toast('Map file saved in Downloads');
+  },
   noLogo() { delete S.D.logo; renderForm(); },
   stdText() { Object.assign(S.D, DEF_TEXT); renderForm(); toast('Standard wording put back. Tap Save to keep it.', 3500); },
   delOpt(d) { const c = custom(); c[d.f] = (c[d.f] || []).filter(v => v !== d.v); if (!c[d.f].length) delete c[d.f]; localStorage.setItem('custom', JSON.stringify(c)); renderForm(); },
@@ -468,10 +502,17 @@ const ACT = {
     await del('surveys', id); localStorage.removeItem('view:' + id); await closeForm(false); toast('Survey deleted'); ACT.home();
   },
   addOpt(d) {
-    const v = (window.prompt('Type your own option. It will be remembered for next time.') || '').trim(); if (!v) return;
-    const c = custom(); c[d.f] = c[d.f] || []; if (!c[d.f].includes(v)) c[d.f].push(v); localStorage.setItem('custom', JSON.stringify(c));
-    if (d.m === 'many') { const a = S.D[d.f] || (S.D[d.f] = []); if (!a.includes(v)) a.push(v); } else setPath(S.D, d.f, v);
-    renderForm();
+    const o = document.createElement('div'); o.id = 'ask';
+    o.innerHTML = '<form class="card"><label class="lab" for="askv">Type your own option. It is remembered for next time.</label><input class="box" id="askv" autocomplete="off"><div class="row"><button type="button" class="btn grow" id="askno">Cancel</button><button class="btn pri grow">Add</button></div></form>';
+    document.body.appendChild(o); const inp = o.querySelector('input'); inp.focus();
+    const done = ok => {
+      const v = inp.value.trim(); o.remove(); if (!ok || !v || !S.D) return;
+      const c = custom(); c[d.f] = c[d.f] || []; if (!c[d.f].includes(v)) c[d.f].push(v); localStorage.setItem('custom', JSON.stringify(c));
+      if (d.m === 'many') { const a = S.D[d.f] || (S.D[d.f] = []); if (!a.includes(v)) a.push(v); } else setPath(S.D, d.f, v);
+      S.dirty = true; renderForm();
+    };
+    o.querySelector('form').onsubmit = e => { e.preventDefault(); done(true); };
+    o.querySelector('#askno').onclick = () => done(false);
   },
   async saveSurvey() {
     const id = S.D.id, isNew = S.isNew, moved = S.D.moved; delete S.D.moved;
@@ -497,16 +538,16 @@ const ACT = {
   locate() { if (S.gps) map.setView([S.gps.lat, S.gps.lng], Math.max(map.getZoom(), 19)); else toast('Still waiting for GPS'); },
   add(d) { S.sel = null; S.place = { mode: 'new', kind: d.v }; if (map.getZoom() < 17) toast('Zoom in closer to place it accurately', 3500); render(); },
   move() { const r = S.records.find(x => x.id === S.sel); if (!r) return; S.place = { mode: 'move', kind: r.kind, id: r.id }; map.setView([r.lat, r.lng], Math.max(map.getZoom(), 19)); render(); },
-  boundary() { S.sel = null; S.place = { mode: 'boundary', pts: [] }; render(); },
+  boundary(d) { S.sel = null; S.place = { mode: 'boundary', pts: [], rec: d && d.id }; render(); },
   corner() { const c = map.getCenter(); S.place.pts.push([c.lat, c.lng]); render(); },
   undoCorner() { S.place.pts.pop(); render(); },
   async doneBoundary() {
     if (S.place.pts.length < 3) return toast('Add at least 3 corners first');
-    S.survey.boundary = S.place.pts; S.place = null;
-    try { await put('surveys', S.survey); toast('Survey area saved'); } catch (e) { saveFailed(e); }
+    const gr = S.place.rec && S.records.find(x => x.id === S.place.rec), pts = S.place.pts; S.place = null;
+    try { if (gr) { gr.area = pts; gr.updated = Date.now(); await put('records', gr); toast('Outline of ' + label(gr) + ' saved'); } else { S.survey.boundary = pts; await put('surveys', S.survey); toast('Survey area saved'); } } catch (e) { saveFailed(e); }
     render();
   },
-  async clearBoundary() { delete S.survey.boundary; S.place = null; try { await put('surveys', S.survey); toast('Survey area removed'); } catch (e) { saveFailed(e); } render(); },
+  async clearBoundary() { const gr = S.place.rec && S.records.find(x => x.id === S.place.rec); S.place = null; try { if (gr) { delete gr.area; gr.updated = Date.now(); await put('records', gr); toast('Outline removed'); } else { delete S.survey.boundary; await put('surveys', S.survey); toast('Survey area removed'); } } catch (e) { saveFailed(e); } render(); },
   cancelPlace() { S.place = null; render(); },
   async placeHere() {
     const c = map.getCenter(), p = S.place; S.place = null;
@@ -551,8 +592,10 @@ const ACT = {
   async delPhoto(d) { await del('photos', d.id); const i = S.photos.findIndex(p => p.id === d.id); if (i >= 0) { URL.revokeObjectURL(S.photos[i].url); S.photos.splice(i, 1); } renderForm(); },
   async delete() {
     if (!S.delArm) { S.delArm = true; return renderForm(); }
-    const id = S.D.id; for (const p of S.photos) await del('photos', p.id);
-    await del('records', id); await closeForm(false); S.sel = null; await loadSurvey(S.survey.id); render(); toast('Deleted');
+    const id = S.D.id, rec = S.records.find(r => r.id === id), keep = await byIndex('photos', 'record', id);
+    for (const p of keep) await del('photos', p.id);
+    await del('records', id); await closeForm(false); S.sel = null; await loadSurvey(S.survey.id); render();
+    if (rec) { S.undo = { rec, photos: keep }; toast(label(rec) + ' deleted.', 9000, 'undo', 'Undo'); } else toast('Deleted');
   },
   async save(d) {
     const D = S.D; D.updated = Date.now(); delete D.recheck;
@@ -585,8 +628,8 @@ const ACT = {
     toast('Backup file saved in Downloads on this phone. Email it or move it to be safe.', 5000);
   },
   csv() {
-    const H = ['ID', 'Tag', 'Common name', 'Scientific name', 'Height', 'Stem diameter (mm)', 'Number in group', 'Life stage', 'Physiological condition', 'Structural condition', 'Comments', 'Root/base', 'Trunk', 'Crown', 'Pests and diseases', 'Targets', 'Risk zone', 'Access', 'Ownership', 'Work task', 'Work priority', 'Work description', 'Latitude', 'Longitude'];
-    const rows = S.records.map(r => [label(r), r.tag, r.species, r.sci, r.height, r.stem, r.count, r.stage, r.phys, r.struct, r.comment, obsText(r, 'root'), obsText(r, 'trunk'), obsText(r, 'crown'), obsText(r, 'pests'), r.targets.join(', '), r.zone, r.access, r.owner, r.work ? r.work.task : '', r.work ? r.work.priority : '', r.work ? r.work.desc : '', r.lat, r.lng]);
+    const H = ['ID', 'Tag', 'Common name', 'Scientific name', 'Height', 'Stem diameter (mm)', 'Number in group', 'Life stage', 'Physiological condition', 'Structural condition', 'Comments', 'Root/base', 'Trunk', 'Crown', 'Pests and diseases', 'Targets', 'Risk zone', 'Access', 'Ownership', 'Constraints', 'Work task', 'Work priority', 'Work description', 'Latitude', 'Longitude'];
+    const rows = S.records.map(r => [label(r), r.tag, r.species, r.sci, r.height, r.stem, r.count, r.stage, r.phys, r.struct, r.comment, obsText(r, 'root'), obsText(r, 'trunk'), obsText(r, 'crown'), obsText(r, 'pests'), r.targets.join(', '), r.zone, r.access, r.owner, (r.constraints || []).join(', '), r.work ? r.work.task : '', r.work ? r.work.priority : '', r.work ? r.work.desc : '', r.lat, r.lng]);
     download(`${(S.survey.ref || S.survey.site || 'survey').replace(/[^\w-]+/g, '_')}_schedule.csv`, new Blob(['\ufeff' + [H, ...rows].map(r => r.map(c => '"' + String(c ?? '').replace(/"/g, '""') + '"').join(',')).join('\r\n')], { type: 'text/csv' }));
   },
   async tiles() {
@@ -613,6 +656,10 @@ document.addEventListener('change', async e => {
     if (k === 'photo') {
       for (const one of e.target.files) { const blob = await compress(one), p = { id: uid(), recordId: S.D.id, surveyId: S.D.surveyId, blob, created: Date.now() }; await put('photos', p); S.photos.push({ id: p.id, url: URL.createObjectURL(blob) }); }
       S.dirty = true; renderForm();
+    } else if (k === 'csv') {
+      const n = await importCsv(await file.text());
+      localStorage.removeItem('view:' + S.survey.id); await closeForm(false); await ACT.open({ id: S.survey.id });
+      toast(n.added + ' record' + (n.added === 1 ? '' : 's') + ' added, flagged to recheck.' + (n.noPos ? ' ' + n.noPos + ' had no position.' : '') + (n.cm ? ' Stem sizes were read as centimetres and converted.' : ''), 7000);
     } else if (k === 'logo') {
       const bmp = await createImageBitmap(file), sc = Math.min(1, 500 / Math.max(bmp.width, bmp.height)), c = document.createElement('canvas');
       c.width = Math.round(bmp.width * sc); c.height = Math.round(bmp.height * sc); c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
@@ -626,6 +673,40 @@ document.addEventListener('change', async e => {
   } catch (err) { saveFailed(err); }
   e.target.value = '';
 });
+
+/* ---------- spreadsheet import ---------- */
+function parseCsv(t) {
+  const rows = []; let row = [], cur = '', q = false;
+  t = t.replace(/^\ufeff/, '');
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (q) { if (c === '"') { if (t[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += c; }
+    else if (c === '"') q = true;
+    else if (c === ',') { row.push(cur); cur = ''; }
+    else if (c === '\n' || c === '\r') { if (c === '\r' && t[i + 1] === '\n') i++; row.push(cur); cur = ''; if (row.some(v => v.trim())) rows.push(row); row = []; }
+    else cur += c;
+  }
+  row.push(cur); if (row.some(v => v.trim())) rows.push(row);
+  return rows;
+}
+async function importCsv(text) {
+  const rows = parseCsv(text); if (rows.length < 2) throw new Error('That file has no rows to add');
+  const H = rows[0].map(h => h.trim()), col = (...res) => { for (const re of res) { const i = H.findIndex(h => re.test(h)); if (i >= 0) return i; } return -1; };
+  const c = { lat: col(/^lat/i), lng: col(/^(lon|lng)/i), id: col(/^id$/i), tag: col(/^tag/i, /tree.?(id|no|num)/i), species: col(/common/i, /species/i), sci: col(/scientific|botanical|latin/i), stem: col(/dbh|stem|diam/i), height: col(/height/i), stage: col(/life.?stage/i, /age.?class/i), phys: col(/physiolog/i, /health/i), struct: col(/structur/i), comment: col(/comment/i, /note/i), count: col(/number in group/i) };
+  if (c.lat < 0 || c.lng < 0) throw new Error('The file needs latitude and longitude columns');
+  const cm = c.stem >= 0 && /cm/i.test(H[c.stem]) && !/mm/i.test(H[c.stem]), get = (r, i) => (i >= 0 ? (r[i] || '').trim() : '');
+  const pick = (v, list) => list.find(o => o.toLowerCase() === v.toLowerCase()) || '';
+  const band = v => { if (pick(v, HEIGHTS)) return pick(v, HEIGHTS); const n = parseFloat(v); return isNaN(n) ? '' : HEIGHTS[Math.min(HEIGHTS.length - 1, Math.floor(n / 5))]; };
+  const out = { added: 0, noPos: 0, cm };
+  for (const r of rows.slice(1)) {
+    const lat = parseFloat(get(r, c.lat)), lng = parseFloat(get(r, c.lng)), ok = isFinite(lat) && isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
+    const rec = newRecord(/^g/i.test(get(r, c.id)) ? 'G' : 'T', ok ? { lat, lng } : { lat: null, lng: null });
+    const sp = get(r, c.species), known = SPECIES.find(s => s[0].toLowerCase() === sp.toLowerCase()), stem = parseFloat(get(r, c.stem));
+    Object.assign(rec, { species: known ? known[0] : sp, sci: get(r, c.sci) || (known ? known[1] : ''), tag: get(r, c.tag), stem: isNaN(stem) ? '' : String(Math.round(cm ? stem * 10 : stem)), height: band(get(r, c.height)), stage: pick(get(r, c.stage), STAGES), phys: pick(get(r, c.phys), CONDS), struct: pick(get(r, c.struct), CONDS), comment: get(r, c.comment), count: get(r, c.count), targets: [], zone: '', constraints: [], recheck: true, created: Date.now() + out.added });
+    await put('records', rec); S.records.push(rec); out.added++; if (!ok) out.noPos++;
+  }
+  return out;
+}
 
 /* ---------- report ---------- */
 const tileXY = (lat, lng, z) => { const [x, y] = worldPx(lat, lng, z); return [Math.floor(x / 256), Math.floor(y / 256)]; };
@@ -644,10 +725,12 @@ function planHTML(recs, W, H) {
   let h = `<div class="plan" style="width:${W}px;height:${H}px">`;
   for (let tx = Math.floor(left / T); tx * T < left + W; tx++) for (let ty = Math.floor(top / T); ty * T < top + H; ty++)
     h += `<img crossorigin="anonymous" src="${tileUrl(z, tx, ty)}" style="left:${Math.floor(tx * T - left)}px;top:${Math.floor(ty * T - top)}px;width:${Math.ceil(T) + 1}px;height:${Math.ceil(T) + 1}px" alt="">`;
+  const areas = recs.filter(r => r.area && r.area.length > 2).map(r => `<polygon points="${r.area.map(p => { const q = px(p[0], p[1]); return Math.round(q[0] - left) + ',' + Math.round(q[1] - top); }).join(' ')}" fill="${r.work ? '#B8470A' : '#17603A'}" fill-opacity="0.3" stroke="#fff" stroke-width="1.5" stroke-dasharray="4 3"/>`).join('');
+  if (areas) h += `<svg width="${W}" height="${H}" style="position:absolute;left:0;top:0" aria-hidden="true">${areas}</svg>`;
   if (B.length) h += `<svg width="${W}" height="${H}" style="position:absolute;left:0;top:0" aria-hidden="true"><polygon points="${B.map(p => Math.round(p[0] - left) + ',' + Math.round(p[1] - top)).join(' ')}" fill="none" stroke="#14261C" stroke-width="5"/><polygon points="${B.map(p => Math.round(p[0] - left) + ',' + Math.round(p[1] - top)).join(' ')}" fill="none" stroke="#fff" stroke-width="2.5" stroke-dasharray="8 7"/></svg>`;
   const side = placeLabels(pts.map((r, i) => ({ x: P[i][0] - left, y: P[i][1] - top, text: label(r), pri: r.work ? 1 : 0 })), 7, 6.2, 9, 15, false);
   pts.forEach((r, i) => { h += `<div class="pin ${r.work ? 'work' : ''} ${side[i]}" style="left:${Math.round(P[i][0] - left)}px;top:${Math.round(P[i][1] - top)}px"><i></i><span>${esc(label(r))}</span></div>`; });
-  return h + '</div><p class="small" style="margin-top:2mm">Positions are approximate, placed by the surveyor on the aerial image. Circles are trees and groups with no work; diamonds have work recommended.' + (B.length ? ' The dashed line is the survey area.' : '') + ' Do not scale. Imagery © Esri, Maxar.</p>';
+  return h + '</div><p class="small" style="margin-top:2mm">Positions are approximate, placed by the surveyor on the aerial image. Circles are trees and groups with no work; diamonds have work recommended.' + (B.length ? ' The dashed line is the survey area.' : '') + (areas ? ' Shaded shapes are the outlines of groups.' : '') + ' Do not scale. Imagery © Esri, Maxar.</p>';
 }
 async function buildReport(kind) {
   const sv = S.survey, recs = S.records, works = recs.filter(r => r.work).sort((a, b) => PRIORITIES.indexOf(a.work.priority) - PRIORITIES.indexOf(b.work.priority));
@@ -658,7 +741,7 @@ async function buildReport(kind) {
   const count = (arr, f) => { const m = {}; arr.forEach(r => { const k = f(r) || 'Not recorded'; m[k] = (m[k] || 0) + 1; }); return Object.entries(m).sort((a, b) => b[1] - a[1]); };
   const bars = rows => { const mx = Math.max(1, ...rows.map(r => r[1])); return rows.map(([k, n]) => `<div class="pbar"><span>${esc(k)}</span><div><i style="width:${n / mx * 100}%"></i></div><span>${n}</span></div>`).join(''); };
   const nT = recs.filter(r => r.kind === 'T').length, nG = recs.length - nT;
-  const kv = `<table class="kv"><tr><td>Site</td><td>${esc(sv.site)}${sv.address ? '<br>' + esc(sv.address) : ''}</td></tr><tr><td>Client</td><td>${esc(sv.client)}</td></tr><tr><td>Reference</td><td>${esc(sv.ref)}</td></tr><tr><td>Surveyor</td><td>${esc(sv.surveyor)}${sv.company ? '<br>' + esc(sv.company) : ''}</td></tr>${S.profile && (S.profile.phone || S.profile.email) ? `<tr><td>Contact</td><td>${esc([S.profile.phone, S.profile.email].filter(Boolean).join(' · '))}</td></tr>` : ''}<tr><td>Survey date</td><td>${fmtDate(sv.date)}</td></tr><tr><td>Issue date</td><td>${fmtDate(today())}</td></tr></table>`;
+  const kv = `<table class="kv"><tr><td>Site</td><td>${esc(sv.site)}${sv.address ? '<br>' + esc(sv.address) : ''}</td></tr><tr><td>Client</td><td>${esc(sv.client)}</td></tr><tr><td>Reference</td><td>${esc(sv.ref)}</td></tr><tr><td>Surveyor</td><td>${esc(sv.surveyor)}${sv.company ? '<br>' + esc(sv.company) : ''}</td></tr>${S.profile && (S.profile.phone || S.profile.email) ? `<tr><td>Contact</td><td>${esc([S.profile.phone, S.profile.email].filter(Boolean).join(' · '))}</td></tr>` : ''}<tr><td>Survey date</td><td>${fmtDate(sv.date)}</td></tr><tr><td>Issue date</td><td>${fmtDate(today())}</td></tr>${dueDate(sv) ? `<tr><td>Next inspection due</td><td>${dueDate(sv)}</td></tr>` : ''}</table>`;
   const P = S.profile || {}, logo = P.logo ? `<img class="logo" src="${P.logo}" alt="">` : '';
   const paras = k => (P[k] || DEF_TEXT[k]).replace(/\{client\}/g, sv.client || 'The client').replace(/\{site\}/g, sv.site || 'this site').split(/\n\s*\n/).filter(t => t.trim()).map(t => `<p>${esc(t.trim())}</p>`).join('');
   const defects = r => ['root', 'trunk', 'crown', 'pests'].filter(k => (r[k] || []).length).map(k => `<b>${OBS[k].label}:</b> ${esc(r[k].join(', '))}`).join('<br>') || 'None seen';
@@ -667,11 +750,11 @@ async function buildReport(kind) {
   if (kind === 'jobs') {
     h = `<section class="pg">${logo}<h1>Tree works job sheet</h1>${kv}<h3>${works.length} work item${works.length === 1 ? '' : 's'}</h3>${worksTable}</section>
       <section class="pg"><h2>Where the trees are</h2>${planHTML(works, 680, 860)}</section>
-      <section><h2>Work items</h2>${works.map(r => `<div class="job"><div><h3 style="margin-top:0">${esc(label(r))} · ${esc(r.species)}${r.tag ? ' · tag ' + esc(r.tag) : ''}</h3><p><b>${esc(r.work.task)}</b> · ${esc(r.work.priority)}</p><p>${esc(r.work.desc)}</p><p class="small">${[r.stem && r.stem + ' mm stem', r.height, r.zone && r.zone + ' risk zone', r.access && 'access ' + r.access.toLowerCase()].filter(Boolean).map(esc).join(' · ')}</p><p class="small">Find it: <a href="https://www.google.com/maps?q=${r.lat.toFixed(6)},${r.lng.toFixed(6)}">google.com/maps?q=${r.lat.toFixed(6)},${r.lng.toFixed(6)}</a></p><p class="small">Done by: ____________________ Date: __________</p></div>${byRec[r.id] ? `<img src="${byRec[r.id][0]}" alt="">` : '<div></div>'}</div>`).join('')}</section>`;
+      <section><h2>Work items</h2>${works.map(r => `<div class="job"><div><h3 style="margin-top:0">${esc(label(r))} · ${esc(r.species)}${r.tag ? ' · tag ' + esc(r.tag) : ''}</h3><p><b>${esc(r.work.task)}</b> · ${esc(r.work.priority)}</p><p>${esc(r.work.desc)}</p>${(r.constraints || []).length ? `<p><b>Check before starting:</b> ${esc(r.constraints.join(', '))}</p>` : ''}<p class="small">${[r.stem && r.stem + ' mm stem', r.height, r.zone && r.zone + ' risk zone', r.access && 'access ' + r.access.toLowerCase()].filter(Boolean).map(esc).join(' · ')}</p>${r.lat != null ? `<p class="small">Find it: <a href="https://www.google.com/maps?q=${r.lat.toFixed(6)},${r.lng.toFixed(6)}">google.com/maps?q=${r.lat.toFixed(6)},${r.lng.toFixed(6)}</a></p>` : ''}<p class="small">Done by: ____________________ Date: __________</p></div>${byRec[r.id] ? `<img src="${byRec[r.id][0]}" alt="">` : '<div></div>'}</div>`).join('')}</section>`;
   } else {
-    h = `<section class="pg cover">${logo}<div class="tag">Tree condition survey report</div><h1>${esc(sv.site)}</h1><p>${esc(sv.address)}</p>${kv}</section>
+    h = `<section class="pg cover">${logo}<div class="tag">Tree condition survey report</div><h1>${esc(sv.site)}</h1><p>${esc(sv.address)}</p>${kv}<p class="small" style="margin-top:10mm">Signed: ______________________________ &nbsp; ${esc(sv.surveyor)}, ${fmtDate(today())}</p></section>
     <section class="pg"><h2>1 Summary</h2>
-      <p>${esc(sv.surveyor || 'The surveyor')} inspected the trees at ${esc(sv.site)} on ${fmtDate(sv.date)}. ${recs.length} record${recs.length === 1 ? ' was' : 's were'} made: ${nT} individual tree${nT === 1 ? '' : 's'} and ${nG} group${nG === 1 ? '' : 's'}. Work is recommended for ${works.length} of them. Details are in section 4.</p>
+      <p>${esc(sv.surveyor || 'The surveyor')} inspected the trees at ${esc(sv.site)} on ${fmtDate(sv.date)}. ${recs.length} record${recs.length === 1 ? ' was' : 's were'} made: ${nT} individual tree${nT === 1 ? '' : 's'} and ${nG} group${nG === 1 ? '' : 's'}. Work is recommended for ${works.length} of them. Details are in section 4.${dueDate(sv) ? ' The trees should be inspected again by ' + dueDate(sv) + ', and sooner after severe weather.' : ''}</p>
       <h3>Work by priority</h3>${bars(PRIORITIES.map(p => [p, works.filter(r => r.work.priority === p).length]))}
       <h3>Species</h3>${bars(count(recs, r => r.species).slice(0, 12))}
       <h3>Life stage</h3>${bars(count(recs, r => r.stage))}</section>
@@ -683,13 +766,17 @@ async function buildReport(kind) {
       <h3>Risk zones</h3><table><thead><tr><th>Zone</th><th>Meaning</th></tr></thead><tbody><tr><td>High</td><td>Next to buildings, roads, footpaths, car parks, gardens or other places in regular use.</td></tr><tr><td>Medium</td><td>Paths and access roads used now and then, and open grass.</td></tr><tr><td>Low</td><td>Woodland or fenced areas with little access and nothing nearby to hit.</td></tr></tbody></table>
       <div style="margin-top:4mm" class="small">${paras('limits')}</div></section>
     <section class="pg"><h2>4 Recommended work</h2>${worksTable}</section>
-    <section class="pg wide"><h2>Appendix A: survey schedule</h2><table class="sched"><colgroup><col style="width:4%"><col style="width:4%"><col style="width:12%"><col style="width:6%"><col style="width:5%"><col style="width:7%"><col style="width:5%"><col style="width:5%"><col style="width:17%"><col><col style="width:9%"><col style="width:5%"><col style="width:5%"><col style="width:5%"></colgroup><thead><tr><th>ID</th><th>Tag</th><th>Species</th><th>Height</th><th>Stem (mm)</th><th>Life stage</th><th>Phys. cond.</th><th>Struct. cond.</th><th>Defects seen</th><th>Comments</th><th>Targets</th><th>Risk zone</th><th>Access</th><th>Owner</th></tr></thead><tbody>
-      ${recs.map(r => `<tr><td class="nw">${esc(label(r))}</td><td>${esc(r.tag)}</td><td>${esc(r.species)}${r.kind === 'G' && r.count ? ' (' + esc(r.count) + ' trees)' : ''}${r.sci ? '<br><i>' + esc(r.sci) + '</i>' : ''}</td><td class="nw">${esc(r.height)}</td><td>${esc(r.stem)}</td><td>${esc(r.stage)}</td><td>${esc(r.phys)}</td><td>${esc(r.struct)}</td><td>${defects(r)}</td><td>${esc(r.comment)}</td><td>${esc((r.targets || []).join(', '))}</td><td>${esc(r.zone)}</td><td>${esc(r.access)}</td><td>${esc(r.owner)}</td></tr>`).join('')}</tbody></table>
+    <section class="pg wide"><h2>Appendix A: survey schedule</h2><table class="sched"><colgroup><col style="width:4%"><col style="width:4%"><col style="width:12%"><col style="width:6%"><col style="width:5%"><col style="width:7%"><col style="width:5%"><col style="width:5%"><col style="width:17%"><col><col style="width:9%"><col style="width:5%"><col style="width:5%"><col style="width:5%"></colgroup><thead><tr><th>ID</th><th>Tag</th><th>Species</th><th>Height</th><th>Stem (mm)</th><th>Life stage</th><th>Phys. cond.</th><th>Struct. cond.</th><th>Defects seen</th><th>Comments</th><th>Targets and constraints</th><th>Risk zone</th><th>Access</th><th>Owner</th></tr></thead><tbody>
+      ${recs.map(r => `<tr><td class="nw">${esc(label(r))}</td><td>${esc(r.tag)}</td><td>${esc(r.species)}${r.kind === 'G' && r.count ? ' (' + esc(r.count) + ' trees)' : ''}${r.sci ? '<br><i>' + esc(r.sci) + '</i>' : ''}</td><td class="nw">${esc(r.height)}</td><td>${esc(r.stem)}</td><td>${esc(r.stage)}</td><td>${esc(r.phys)}</td><td>${esc(r.struct)}</td><td>${defects(r)}</td><td>${esc(r.comment)}</td><td>${esc((r.targets || []).join(', '))}${(r.constraints || []).length ? '<br><b>Constraints:</b> ' + esc(r.constraints.join(', ')) : ''}</td><td>${esc(r.zone)}</td><td>${esc(r.access)}</td><td>${esc(r.owner)}</td></tr>`).join('')}</tbody></table>
       <p class="small" style="margin-top:2mm">Phys. cond. is physiological condition (health). Struct. cond. is structural condition. Defects seen lists only what was found at the root or base, on the trunk, in the crown, and any pests or diseases.</p></section>
     <section class="pg"><h2>Appendix B: survey plan</h2>${planHTML(recs, 680, 860)}</section>
-    <section><h2>Appendix C: photographs</h2><div class="shots">${works.filter(r => byRec[r.id]).map(r => byRec[r.id].slice(0, 2).map(u => `<div class="shot"><h3>${esc(label(r))} · ${esc(r.species)} · ${esc(r.work.task)}</h3><img src="${u}" alt=""></div>`).join('')).join('') || '<p>No photographs were taken of trees with work.</p>'}</div></section>`;
+    <section><h2>Appendix C: photographs</h2><div class="shots">${(sv.allPhotos ? [...works, ...recs.filter(r => !r.work)] : works).filter(r => byRec[r.id]).map(r => byRec[r.id].slice(0, 2).map(u => `<div class="shot"><h3>${esc(label(r))} · ${esc(r.species)} · ${esc(r.work ? r.work.task : 'no work')}</h3><img src="${u}" alt=""></div>`).join('')).join('') || '<p>No photographs to show.</p>'}</div></section>`;
   }
   const el = $('#print'); el.innerHTML = h;
+  if (kind !== 'jobs' && !(window.CSS && CSS.supports && CSS.supports('page', 'wide'))) {
+    const sec = el.querySelector('.wide'); sec.classList.remove('wide');
+    sec.querySelector('table').outerHTML = `<table class="sched"><colgroup><col style="width:6%"><col style="width:17%"><col style="width:13%"><col style="width:11%"><col style="width:18%"><col><col style="width:15%"></colgroup><thead><tr><th>ID</th><th>Species</th><th>Size and age</th><th>Condition</th><th>Defects seen</th><th>Comments</th><th>Surroundings</th></tr></thead><tbody>${recs.map(r => `<tr><td class="nw">${esc(label(r))}${r.tag ? '<br>tag ' + esc(r.tag) : ''}</td><td>${esc(r.species)}${r.kind === 'G' && r.count ? ' (' + esc(r.count) + ' trees)' : ''}${r.sci ? '<br><i>' + esc(r.sci) + '</i>' : ''}</td><td>${[r.height, r.stem && r.stem + ' mm', r.stage].filter(Boolean).map(esc).join('<br>')}</td><td>${[r.phys && 'Phys. ' + r.phys, r.struct && 'Struct. ' + r.struct].filter(Boolean).map(esc).join('<br>')}</td><td>${defects(r)}</td><td>${esc(r.comment)}</td><td>${[(r.targets || []).join(', '), r.zone && r.zone + ' risk zone', r.access && 'Access ' + r.access.toLowerCase(), r.owner, ...(r.constraints || [])].filter(Boolean).map(esc).join('<br>')}</td></tr>`).join('')}</tbody></table>`;
+  }
   await Promise.all([...el.querySelectorAll('img')].map(i => (i.complete ? 0 : new Promise(r => { i.onload = i.onerror = r; setTimeout(r, 8000); }))));
   const old = document.title; document.title = `${sv.ref ? sv.ref + ' ' : ''}${sv.site} ${kind === 'jobs' ? 'job sheet' : 'tree condition survey'}`;
   $('#toast').hidden = true;
