@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = 7; // keep in step with VERSION in sw.js
+const APP_VERSION = 8; // keep in step with VERSION in sw.js
 /* Tree Survey: first test version. Everything is stored on the phone (IndexedDB). No server. */
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -225,7 +225,9 @@ async function renderReportTab() {
   const works = S.records.filter(r => r.work);
   const max = Math.max(1, ...PRIORITIES.map(p => works.filter(r => r.work.priority === p).length));
   await checkStorage();
+  if (S.tab !== 'report' || !S.survey) return; // user moved on while this was loading
   const ms = await mapStatus(), nb = unbacked(), lastB = +localStorage.getItem('backup:' + S.survey.id) || 0, offlineReady = !!(navigator.serviceWorker && navigator.serviceWorker.controller);
+  if (S.tab !== 'report' || !S.survey) return;
   const line = (ok, t) => `<div class="row" style="align-items:flex-start"><b style="flex:none;width:22px;color:${ok ? 'var(--green)' : '#8F3608'}">${ok ? '✓' : '!'}</b><span class="grow">${t}</span></div>`;
   $('#page').innerHTML = `
     <div class="tiles"><div class="tile"><b>${S.records.length}</b><span>records</span></div><div class="tile"><b>${works.length}</b><span>work actions</span></div><div class="tile"><b>${works.filter(r => r.work.priority === 'Urgent').length}</b><span>urgent</span></div></div>
@@ -258,6 +260,9 @@ function reportChecks(recs, photos) {
     if (r.kind === 'T' && !r.stem) add('has no stem diameter');
     if (r.work && !r.work.task) add('has work with no task chosen');
     if (r.work && !has.has(r.id)) add('has work but no photo');
+    if (r.work && r.work.task && !r.work.priority) add('has work with no priority');
+    if (r.lat == null) add('has no position on the map');
+    if (r.tag && recs.some(o => o !== r && o.tag === r.tag)) add('shares tag ' + r.tag + ' with another tree');
   }
   return out;
 }
@@ -273,6 +278,7 @@ function newRecord(kind, c) {
 async function openForm(rec, isNew) {
   S.D = JSON.parse(JSON.stringify(rec)); S.form = 'record'; S.isNew = isNew; S.openObs = null; S.delArm = false;
   const ph = await byIndex('photos', 'record', rec.id);
+  if (!S.D || S.D.id !== rec.id) return;
   S.photos = ph.map(p => ({ id: p.id, url: URL.createObjectURL(p.blob) }));
   renderForm();
 }
@@ -437,7 +443,7 @@ const ACT = {
   async placeHere() {
     const c = map.getCenter(), p = S.place; S.place = null;
     if (p.mode === 'move') {
-      const r = S.records.find(x => x.id === p.id); r.lat = c.lat; r.lng = c.lng;
+      const r = S.records.find(x => x.id === p.id); r.lat = c.lat; r.lng = c.lng; r.updated = Date.now();
       try { await put('records', r); toast(label(r) + ' moved'); } catch (e) { saveFailed(e); }
       return render();
     }
@@ -482,6 +488,7 @@ const ACT = {
   },
   async save(d) {
     const D = S.D; D.updated = Date.now();
+    for (const k of ['stem', 'count']) if (D[k]) D[k] = String(D[k]).replace(/[^\d]/g, '');
     try { await put('records', D); } catch (e) { return saveFailed(e); }
     if (D.species) { const rc = JSON.parse(localStorage.getItem('recent') || '[]').filter(s => s !== D.species); rc.unshift(D.species); localStorage.setItem('recent', JSON.stringify(rc.slice(0, 6))); }
     const kind = D.kind, lab = label(D); await closeForm(false); await loadSurvey(S.survey.id);
@@ -541,13 +548,18 @@ const tileXY = (lat, lng, z) => { const [x, y] = worldPx(lat, lng, z); return [M
 function worldPx(lat, lng, z) { const n = 256 * 2 ** z, r = lat * Math.PI / 180; return [(lng + 180) / 360 * n, (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * n]; }
 function planHTML(recs, W, H) {
   const pts = recs.filter(r => r.lat != null); if (!pts.length) return '<p>No positions recorded.</p>';
-  let z = 19, P, B; const area = (S.survey && S.survey.boundary) || [];
-  for (; z >= 3; z--) { P = pts.map(r => worldPx(r.lat, r.lng, z)); B = area.map(b => worldPx(b[0], b[1], z)); const xs = [...P, ...B].map(p => p[0]), ys = [...P, ...B].map(p => p[1]); if (Math.max(...xs) - Math.min(...xs) <= W - 140 && Math.max(...ys) - Math.min(...ys) <= H - 100) break; }
+  const area = (S.survey && S.survey.boundary) || [], all = [...pts.map(r => [r.lat, r.lng]), ...area];
+  const span = z => { const q = all.map(p => worldPx(p[0], p[1], z)), xs = q.map(p => p[0]), ys = q.map(p => p[1]); return [Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)]; };
+  let z = 19; for (; z > 3; z--) { const [sx, sy] = span(z); if (sx <= W - 140 && sy <= H - 100) break; }
+  // Whole zoom steps double the scale, so stretch the tiles to use the space that is left.
+  const [sx, sy] = span(z), f = Math.min((W - 140) / (sx || 1), (H - 100) / (sy || 1)); let k = 1;
+  if (f > 1.2) { if (z < 19) { z++; k = Math.min(f, 2) / 2; } else k = Math.min(f, 2); }
+  const px = (la, ln) => worldPx(la, ln, z).map(v => v * k), P = pts.map(r => px(r.lat, r.lng)), B = area.map(p => px(p[0], p[1])), T = 256 * k;
   const xs = [...P, ...B].map(p => p[0]), ys = [...P, ...B].map(p => p[1]);
   const left = (Math.min(...xs) + Math.max(...xs)) / 2 - W / 2, top = (Math.min(...ys) + Math.max(...ys)) / 2 - H / 2;
   let h = `<div class="plan" style="width:${W}px;height:${H}px">`;
-  for (let tx = Math.floor(left / 256); tx * 256 < left + W; tx++) for (let ty = Math.floor(top / 256); ty * 256 < top + H; ty++)
-    h += `<img crossorigin="anonymous" src="${tileUrl(z, tx, ty)}" style="left:${Math.round(tx * 256 - left)}px;top:${Math.round(ty * 256 - top)}px" alt="">`;
+  for (let tx = Math.floor(left / T); tx * T < left + W; tx++) for (let ty = Math.floor(top / T); ty * T < top + H; ty++)
+    h += `<img crossorigin="anonymous" src="${tileUrl(z, tx, ty)}" style="left:${Math.floor(tx * T - left)}px;top:${Math.floor(ty * T - top)}px;width:${Math.ceil(T) + 1}px;height:${Math.ceil(T) + 1}px" alt="">`;
   if (B.length) h += `<svg width="${W}" height="${H}" style="position:absolute;left:0;top:0" aria-hidden="true"><polygon points="${B.map(p => Math.round(p[0] - left) + ',' + Math.round(p[1] - top)).join(' ')}" fill="none" stroke="#14261C" stroke-width="5"/><polygon points="${B.map(p => Math.round(p[0] - left) + ',' + Math.round(p[1] - top)).join(' ')}" fill="none" stroke="#fff" stroke-width="2.5" stroke-dasharray="8 7"/></svg>`;
   pts.forEach((r, i) => { h += `<div class="pin ${r.work ? 'work' : ''}" style="left:${Math.round(P[i][0] - left)}px;top:${Math.round(P[i][1] - top)}px"><i></i><span>${esc(label(r))}</span></div>`; });
   return h + '</div><p class="small" style="margin-top:2mm">Positions are approximate, placed by the surveyor on the aerial image. Circles are trees and groups with no work; diamonds have work recommended.' + (B.length ? ' The dashed line is the survey area.' : '') + ' Do not scale. Imagery © Esri, Maxar.</p>';
@@ -588,7 +600,7 @@ async function buildReport(kind) {
     <section class="pg wide"><h2>Appendix A: survey schedule</h2><table class="sched"><thead><tr><th>ID</th><th>Tag</th><th>Common name</th><th>Scientific name</th><th>Height</th><th>Stem (mm)</th><th>Life stage</th><th>Phys.</th><th>Struct.</th><th>Comments</th><th>Root / base</th><th>Trunk</th><th>Crown</th><th>Pests and diseases</th><th>Targets</th><th>Risk zone</th><th>Access</th><th>Owner</th></tr></thead><tbody>
       ${recs.map(r => `<tr><td>${esc(label(r))}</td><td>${esc(r.tag)}</td><td>${esc(r.species)}${r.kind === 'G' && r.count ? ' (' + esc(r.count) + ')' : ''}</td><td><i>${esc(r.sci)}</i></td><td>${esc(r.height)}</td><td>${esc(r.stem)}</td><td>${esc(r.stage)}</td><td>${esc(r.phys)}</td><td>${esc(r.struct)}</td><td>${esc(r.comment)}</td><td>${esc(obsText(r, 'root'))}</td><td>${esc(obsText(r, 'trunk'))}</td><td>${esc(obsText(r, 'crown'))}</td><td>${esc(obsText(r, 'pests'))}</td><td>${esc(r.targets.join(', '))}</td><td>${esc(r.zone)}</td><td>${esc(r.access)}</td><td>${esc(r.owner)}</td></tr>`).join('')}</tbody></table></section>
     <section class="pg"><h2>Appendix B: survey plan</h2>${planHTML(recs, 680, 860)}</section>
-    <section><h2>Appendix C: photographs</h2>${works.filter(r => byRec[r.id]).map(r => byRec[r.id].slice(0, 2).map(u => `<div class="shot"><h3>${esc(label(r))} · ${esc(r.species)} · ${esc(r.work.task)}</h3><img src="${u}" alt=""></div>`).join('')).join('') || '<p>No photographs were taken of trees with work.</p>'}</section>`;
+    <section><h2>Appendix C: photographs</h2><div class="shots">${works.filter(r => byRec[r.id]).map(r => byRec[r.id].slice(0, 2).map(u => `<div class="shot"><h3>${esc(label(r))} · ${esc(r.species)} · ${esc(r.work.task)}</h3><img src="${u}" alt=""></div>`).join('')).join('') || '<p>No photographs were taken of trees with work.</p>'}</div></section>`;
   }
   const el = $('#print'); el.innerHTML = h;
   await Promise.all([...el.querySelectorAll('img')].map(i => (i.complete ? 0 : new Promise(r => { i.onload = i.onerror = r; setTimeout(r, 8000); }))));
