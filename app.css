@@ -39,15 +39,15 @@ button{cursor:pointer}
 .hint{align-self:flex-start;font-size:13px;font-weight:600;background:#fff;border-radius:8px;padding:6px 10px;box-shadow:0 1px 4px rgba(0,0,0,.3)}
 /* map pins */
 .pin{position:absolute;width:0;height:0;white-space:nowrap}
-.pin i{position:absolute;left:-10px;top:-10px;width:20px;height:20px;border-radius:50%;background:var(--green);border:3px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.5)}
-.pin.work i{border-radius:4px;transform:rotate(45deg);background:var(--work)}
+.pin i{position:absolute;left:-10px;top:-10px;width:20px;height:20px;border-radius:50%;background:var(--c,var(--green));border:3px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.5)}
+.pin.work i{border-radius:4px;transform:rotate(45deg);background:var(--c,var(--work))}
 .pin span{position:absolute;left:15px;top:-10px;line-height:16px;font-size:12px;font-weight:700;background:#fff;border-radius:6px;padding:2px 6px;box-shadow:0 1px 3px rgba(0,0,0,.35)}
 .pin.l span{left:auto;right:15px}
 .pin.t span{left:0;top:auto;bottom:13px;transform:translateX(-50%)}
 .pin.b span{left:0;top:13px;transform:translateX(-50%)}
 .pin.h:not(.sel) span{display:none}
-.pin.todo i{background:#fff;border-color:var(--green)}
-.pin.todo.work i{border-color:var(--work)}
+.pin.todo i{background:#fff;border-color:var(--c,var(--green))}
+.pin.todo.work i{border-color:var(--c,var(--work))}
 .pin.sel span{background:var(--ink);color:#fff}
 .pin.sel i{box-shadow:0 0 0 3px var(--ink)}
 /* list */
@@ -95,9 +95,24 @@ textarea.box{resize:none;line-height:1.35}
 #toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);z-index:2000;background:var(--ink);color:#fff;padding:10px 16px;border-radius:10px;font-size:15px;font-weight:600;max-width:90%;text-align:center}
 .leaflet-control-attribution{font-size:10px}
 #print{display:none}
+.key{display:flex;flex-wrap:wrap;gap:3px 10px;font-weight:500}
+.keyi{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.keyi i{width:11px;height:11px;border-radius:50%;border:1px solid rgba(0,0,0,.35);flex:none;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.keybtn{border:0;min-height:44px;text-align:left;display:flex;flex-direction:column;gap:3px;color:var(--ink);max-width:100%}
+.photos .ph img{cursor:pointer}
+#mark{position:fixed;inset:0;z-index:1500;background:#111;display:flex;flex-direction:column}
+#mark[hidden]{display:none}
+#mark .top{background:#fff;min-height:56px;display:flex;align-items:center;gap:8px;padding:0 10px}
+#mark .mkwrap{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:6px}
+#mkc{max-width:100%;max-height:100%;touch-action:none;display:block}
+#mkbar{background:#fff;padding:10px 12px calc(10px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:8px}
+#mkbar .btn[aria-pressed="true"]{background:var(--ink);border-color:var(--ink);color:#fff}
+#mkbar .btn:disabled{opacity:.4}
+.swatch{width:44px;height:44px;border-radius:50%;border:2px solid var(--line);flex:none}
+.swatch[aria-pressed="true"]{box-shadow:0 0 0 3px #fff,0 0 0 6px var(--ink)}
 /* ---------- printed report ---------- */
 @media print{
-  #app,#sheet,#toast{display:none!important}
+  #app,#sheet,#toast,#mark{display:none!important}
   html,body{height:auto;background:#fff}
   #print{display:block;font-size:10.5pt;color:#000}
   @page{size:A4;margin:15mm 15mm 17mm;@bottom-right{content:"Page " counter(page) " of " counter(pages);font-size:8pt;color:#555}}
@@ -124,6 +139,12 @@ textarea.box{resize:none;line-height:1.35}
   #print .cover .tag{font-size:12pt;color:#17603A;font-weight:700;letter-spacing:.04em;text-transform:uppercase}
   #print .pbar{display:grid;grid-template-columns:55mm 1fr 10mm;gap:3mm;align-items:center;font-size:9.5pt;margin-bottom:1.5mm}
   #print .pbar i{display:block;height:4mm;background:#17603A;min-width:1px}
+  #print .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:3mm;margin:4mm 0 2mm}
+  #print .stats div{border:1px solid #999;border-radius:2mm;padding:3mm;font-size:8.5pt;line-height:1.25}
+  #print .stats b{display:block;font-size:20pt;line-height:1.1;color:#17603A}
+  #print .stack{display:flex;height:6mm}
+  #print .stack i{display:flex;align-items:center;justify-content:center;height:6mm;min-width:5mm;color:#fff;font-style:normal;font-weight:700;font-size:8.5pt;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  #print .key{font-size:8.5pt;margin:1mm 0 0}
   #print .plan{position:relative;overflow:hidden;border:1px solid #666;margin:0 auto;background:#dde3da}
   #print .plan img{position:absolute;width:256px;height:256px}
   #print .plan .pin span{font-size:8pt;padding:1px 4px;line-height:13px;left:11px;top:-7.5px}

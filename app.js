@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = 11; // keep in step with VERSION in sw.js
+const APP_VERSION = 12; // keep in step with VERSION in sw.js
 /* Tree Survey: first test version. Everything is stored on the phone (IndexedDB). No server. */
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -9,6 +9,29 @@ const fmtDate = d => (d ? d.split('-').reverse().join('/') : '');
 const label = r => r.kind + r.num;
 const TILE = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
 const tileUrl = (z, x, y) => TILE.replace('{z}', z).replace('{x}', x).replace('{y}', y);
+
+/* ---------- pin colours ---------- */
+const GREEN = '#17603A', ORANGE = '#B8470A', GREY = '#7A857D';
+const COLOUR_MODES = { work: 'work needed', cond: 'condition', priority: 'work priority', zone: 'risk zone' };
+const COND_COL = { Good: GREEN, Fair: '#C99A00', Poor: '#D9480F', Dead: '#1B1B1B' };
+const PRI_COL = ['#B00020', '#D9480F', '#E8890C', '#C99A00', '#2B7A9E', '#5B6FB5'];
+const ZONE_COL = { High: '#B00020', Medium: '#E8890C', Low: GREEN };
+const worstCond = r => { const i = Math.max(CONDS.indexOf(r.phys), CONDS.indexOf(r.struct)); return i < 0 ? '' : CONDS[i]; };
+function pinCol(r, m) {
+  if (m === 'cond') return COND_COL[worstCond(r)] || GREY;
+  if (m === 'priority') return r.work ? PRI_COL[PRIORITIES.indexOf(r.work.priority)] || GREY : GREEN;
+  if (m === 'zone') return ZONE_COL[r.zone] || GREY;
+  return r.work ? ORANGE : GREEN;
+}
+// The key for the current colours: only the entries that are in use, with how many.
+function colourKey(m, recs) {
+  const rows = m === 'cond' ? [...CONDS.map(c => [c, COND_COL[c]]), ['Not recorded', GREY]]
+    : m === 'priority' ? [...PRIORITIES.map((p, i) => [p, PRI_COL[i]]), ['No work', GREEN]]
+    : m === 'zone' ? [...ZONES.map(z => [z, ZONE_COL[z]]), ['Not recorded', GREY]]
+    : [['No work', GREEN], ['Work', ORANGE]];
+  return rows.map(([t, c]) => [t, c, recs.filter(r => pinCol(r, m) === c).length]).filter(x => x[2])
+    .map(([t, c, n]) => `<span class="keyi"><i style="background:${c}"></i>${esc(t)} ${n}</span>`).join('');
+}
 
 const S = { survey: null, tab: 'map', records: [], sel: null, place: null, D: null, form: null, isNew: false, openObs: null, photos: [], delArm: false, gps: null, store: null, surveys: [], addr: null, profile: JSON.parse(localStorage.getItem('profile') || 'null') };
 
@@ -128,7 +151,7 @@ function initMap() {
 }
 function drawPins() {
   pins.clearLayers(); bnd.clearLayers();
-  const drawing = S.place && S.place.mode === 'boundary', sb = S.survey.boundary || [];
+  const drawing = S.place && S.place.mode === 'boundary', sb = S.survey.boundary || [], cm = S.survey.colourBy || 'work';
   if (drawing && S.place.rec && sb.length) L.polygon(sb, { color: '#fff', weight: 2, dashArray: '8 7', fill: false, interactive: false }).addTo(bnd);
   const bp = drawing ? S.place.pts : sb;
   if (bp.length) {
@@ -136,12 +159,12 @@ function drawPins() {
     mk({ color: '#14261C', weight: 6, fill: false, interactive: false }); mk({ color: '#fff', weight: 3, dashArray: '8 7', fill: false, interactive: false });
     if (drawing) bp.forEach(p => L.circleMarker(p, { radius: 5, color: '#14261C', weight: 2, fillColor: '#fff', fillOpacity: 1, interactive: false }).addTo(bnd));
   }
-  for (const r of S.records) if (r.area && r.area.length > 2 && !(drawing && S.place.rec === r.id)) L.polygon(r.area, { color: '#fff', weight: 2, dashArray: '4 4', fillColor: r.work ? '#B8470A' : '#17603A', fillOpacity: 0.25, interactive: false }).addTo(bnd);
+  for (const r of S.records) if (r.area && r.area.length > 2 && !(drawing && S.place.rec === r.id)) L.polygon(r.area, { color: '#fff', weight: 2, dashArray: '4 4', fillColor: pinCol(r, cm), fillOpacity: 0.25, interactive: false }).addTo(bnd);
   const vis = S.records.filter(r => r.lat != null), pt = vis.map(r => map.latLngToContainerPoint([r.lat, r.lng]));
   // Labels that would overlap are hidden until you zoom in. The selected tree always shows its label.
   const side = placeLabels(vis.map((r, i) => ({ x: pt[i].x, y: pt[i].y, text: label(r), pri: (S.sel === r.id ? 2 : 0) + (r.work ? 1 : 0), keep: S.sel === r.id })), 10, 7.5, 12, 20, true);
   vis.forEach((r, i) => {
-    const html = `<div class="pin ${r.work ? 'work' : ''} ${r.recheck ? 'todo' : ''} ${S.sel === r.id ? 'sel' : ''} ${side[i]}"><i></i><span>${esc(label(r))}</span></div>`;
+    const html = `<div class="pin ${r.work ? 'work' : ''} ${r.recheck ? 'todo' : ''} ${S.sel === r.id ? 'sel' : ''} ${side[i]}" style="--c:${pinCol(r, cm)}"><i></i><span>${esc(label(r))}</span></div>`;
     L.marker([r.lat, r.lng], { icon: L.divIcon({ className: '', html, iconSize: [0, 0] }), zIndexOffset: S.sel === r.id ? 1000 : 0 })
       .on('click', e => { L.DomEvent.stopPropagation(e); if (S.place) return; S.sel = r.id; render(); }).addTo(pins);
   });
@@ -245,6 +268,7 @@ function renderMapOverlay() {
         <div class="chips">${[r.stem && r.stem + ' mm', r.height, r.phys && r.phys + ' / ' + (r.struct || '?'), r.zone && r.zone + ' risk zone'].filter(Boolean).map(c => `<span class="chip">${esc(c)}</span>`).join('')}</div>
         ${r.work ? `<div class="workline">${esc(r.work.task || 'Work')}${r.work.desc ? ': ' + esc(r.work.desc) : ''} · ${esc(r.work.priority)}</div>` : ''}
         <button class="btn small" data-act="edit" data-id="${r.id}">Open record</button></div>`;
+    if (!r && S.records.length) { const cm = S.survey.colourBy || 'work'; h += `<button class="hint keybtn" data-act="colour"><span>Colours show ${COLOUR_MODES[cm]} · tap to change</span><span class="key">${colourKey(cm, S.records)}</span></button>`; }
     const nb = unbacked();
     if (nb >= 15 && !r) h += `<button class="hint" style="border:0;min-height:44px;background:var(--workbg);color:#8F3608;text-align:left" data-act="backup">${nb} records are only on this phone. Tap to send a backup.</button>`;
     h += `<div class="row"><button class="btn pri" style="flex:2" data-act="add" data-v="T">+ Add tree</button><button class="btn grow" data-act="add" data-v="G">Add group</button></div>`;
@@ -287,6 +311,7 @@ async function renderReportTab() {
     ${checks.length ? `<div class="warnbox"><b style="color:#8F3608">${checks.length} thing${checks.length === 1 ? '' : 's'} to fix before sending</b>${checks.slice(0, 12).map(c => `<div class="row"><span class="grow"><span class="id">${esc(c.label)}</span> ${esc(c.msg)}</span><button class="link" data-act="edit" data-id="${c.id}">Fix</button></div>`).join('')}${checks.length > 12 ? `<span class="muted">and ${checks.length - 12} more</span>` : ''}</div>` : (S.records.length ? '<div class="card"><b>Nothing missing. Ready to create the report.</b></div>' : '')}
     <button class="btn pri" data-act="report" data-v="full">Create PDF report</button>
     <button class="btn" data-act="report" data-v="jobs">Contractor job sheet</button>
+    <button class="btn small" data-act="colour">Colours on the map and plan: ${COLOUR_MODES[S.survey.colourBy || 'work']} (tap to change)</button>
     <button class="btn small" data-act="allPhotos" aria-pressed="${!!S.survey.allPhotos}">Photos in the report: ${S.survey.allPhotos ? 'every tree that has photos' : 'trees with work only'} (tap to change)</button>
     <p class="muted" style="margin:0;font-size:14px">Both open the print screen. Choose "Save as PDF" as the printer.</p>
     <div class="card"><div class="lab">Where things stand</div>
@@ -398,7 +423,7 @@ function renderForm() {
     <div class="grp"><div class="lab">Surroundings${last ? ' (kept from the last tree)' : ''}</div><button type="button" class="obs ${S.openMore ? 'open' : ''}" data-act="more" aria-expanded="${!!S.openMore}"><span style="text-align:left;color:var(--ink)">${esc([(D.targets || []).length ? D.targets.join(', ') : 'No targets', D.zone ? D.zone + ' risk zone' : 'No risk zone', D.access && D.access + ' access', D.owner, ...(D.constraints || [])].filter(Boolean).join(' · '))}</span><em>${S.openMore ? '▾' : 'Change ▸'}</em></button>
       ${S.openMore ? `<div class="obsopts"><div class="lab">Targets</div>${multi('targets', TARGETS, 3)}<div class="lab">Risk zone</div>${seg('zone', ZONES, 3)}<div class="lab">Access</div>${seg('access', ACCESS, 2, '', true)}<div class="lab">Ownership</div>${seg('owner', OWNERS, 2, '', true)}<div class="lab">Constraints on work (tap any that apply)</div>${multi('constraints', CONSTRAINTS, 2)}<button type="button" class="btn small" data-act="more">Done</button></div>` : ''}</div>
     <div class="grp"><label class="lab" for="f_comment">Comment</label><div class="row" style="align-items:stretch"><textarea class="box" id="f_comment" data-in="comment" rows="3">${esc(D.comment)}</textarea>${MIC ? '<button type="button" class="step" style="height:auto" data-act="mic" data-f="comment" aria-label="Dictate comment">🎤</button>' : ''}</div></div>
-    <div class="grp"><div class="lab">Photos · ${S.photos.length}</div><div class="photos">${S.photos.map(p => `<div class="ph"><img src="${p.url}" alt=""><button type="button" data-act="delPhoto" data-id="${p.id}" aria-label="Remove photo">×</button></div>`).join('')}<label>Camera<input type="file" accept="image/*" capture="environment" data-file="photo" hidden></label><label>Gallery<input type="file" accept="image/*" multiple data-file="photo" hidden></label></div></div>
+    <div class="grp"><div class="lab">Photos · ${S.photos.length}</div><div class="photos">${S.photos.map(p => `<div class="ph"><img src="${p.url}" alt="Photo. Tap to draw on it" role="button" data-act="markup" data-id="${p.id}"><button type="button" data-act="delPhoto" data-id="${p.id}" aria-label="Remove photo">×</button></div>`).join('')}<label>Camera<input type="file" accept="image/*" capture="environment" data-file="photo" hidden></label><label>Gallery<input type="file" accept="image/*" multiple data-file="photo" hidden></label></div>${S.photos.length ? '<span class="muted" style="font-size:13px">Tap a photo to draw an arrow or circle on it.</span>' : ''}</div>
     ${D.work ? `<div class="workbox"><div class="row"><b class="grow">Work needed</b><button type="button" class="link" data-act="noWork">Remove work</button></div>
       <div class="grp"><div class="lab">Task</div>${seg('work.task', TASKS, 2, 'work', true)}</div>
       <div class="grp"><div class="lab">Priority</div>${seg('work.priority', PRIORITIES, 2, 'work')}</div>
@@ -414,6 +439,59 @@ async function closeForm(discard) {
   S.photos.forEach(p => URL.revokeObjectURL(p.url));
   S.D = null; S.form = null; S.photos = []; S.dirty = false; S.cancelArm = false; localStorage.removeItem('draft'); $('#sheet').hidden = true; $('#sheet').innerHTML = '';
 }
+/* ---------- drawing on photos ---------- */
+let MK = null;
+const MK_COLS = ['#E11D2E', '#FFD400', '#FFFFFF'];
+async function loadBmp(blob) {
+  try { return await createImageBitmap(blob); } catch (e) {
+    return new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(blob); });
+  }
+}
+function drawMarks(ctx, marks, w, h) {
+  const lw = Math.max(w, h) / 130;
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  for (const m of marks) for (const pass of [0, 1]) {
+    ctx.strokeStyle = pass ? m.c : 'rgba(0,0,0,.6)'; ctx.lineWidth = pass ? lw : lw * 1.9;
+    ctx.beginPath();
+    if (m.t === 'circle') ctx.ellipse((m.x0 + m.x1) / 2, (m.y0 + m.y1) / 2, Math.abs(m.x1 - m.x0) / 2, Math.abs(m.y1 - m.y0) / 2, 0, 0, Math.PI * 2);
+    else if (m.t === 'draw') m.pts.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])));
+    else {
+      const a = Math.atan2(m.y1 - m.y0, m.x1 - m.x0), L = lw * 5;
+      ctx.moveTo(m.x0, m.y0); ctx.lineTo(m.x1, m.y1);
+      ctx.lineTo(m.x1 - L * Math.cos(a - 0.5), m.y1 - L * Math.sin(a - 0.5));
+      ctx.moveTo(m.x1, m.y1); ctx.lineTo(m.x1 - L * Math.cos(a + 0.5), m.y1 - L * Math.sin(a + 0.5));
+    }
+    ctx.stroke();
+  }
+}
+function paintMarkup() {
+  const c = $('#mkc'), ctx = c.getContext('2d');
+  ctx.drawImage(MK.bmp, 0, 0, c.width, c.height);
+  drawMarks(ctx, MK.cur ? [...MK.marks, MK.cur] : MK.marks, c.width, c.height);
+}
+function markupBar() {
+  const tools = [['arrow', 'Arrow'], ['circle', 'Circle'], ['draw', 'Freehand']];
+  $('#mkbar').innerHTML = `<div class="row">${tools.map(([k, t]) => `<button type="button" class="btn small grow" data-act="markTool" data-v="${k}" aria-pressed="${MK.tool === k}">${t}</button>`).join('')}</div>
+    <div class="row">${MK_COLS.map((c, i) => `<button type="button" class="swatch" data-act="markCol" data-v="${c}" aria-pressed="${MK.col === c}" aria-label="${['Red', 'Yellow', 'White'][i]}" style="background:${c}"></button>`).join('')}<span class="grow"></span><button type="button" class="btn small" data-act="markUndo" ${MK.marks.length ? '' : 'disabled'}>Undo</button><button type="button" class="btn small" data-act="markClear" ${MK.marks.length ? '' : 'disabled'}>Clear all</button></div>`;
+}
+async function openMarkup(id) {
+  const p = await tx('photos', 'readonly', s => s.get(id)); if (!p) return;
+  const bmp = await loadBmp(p.orig || p.blob);
+  MK = { p, bmp, marks: (p.marks || []).map(m => ({ ...m })), tool: 'arrow', col: MK_COLS[0], cur: null };
+  const el = $('#mark');
+  el.innerHTML = `<div class="top"><button type="button" class="link" data-act="markCancel">Cancel</button><b class="grow" style="text-align:center">Draw on the photo</b><button type="button" class="btn small pri" data-act="markSave">Done</button></div>
+    <div class="mkwrap"><canvas id="mkc" width="${bmp.width}" height="${bmp.height}"></canvas></div><div id="mkbar"></div>`;
+  el.hidden = false; markupBar(); paintMarkup();
+  const c = $('#mkc'), at = e => { const r = c.getBoundingClientRect(); return [(e.clientX - r.left) * c.width / r.width, (e.clientY - r.top) * c.height / r.height]; };
+  c.addEventListener('pointerdown', e => { e.preventDefault(); try { c.setPointerCapture(e.pointerId); } catch (x) {} const [x, y] = at(e); MK.cur = MK.tool === 'draw' ? { t: 'draw', c: MK.col, pts: [[x, y]] } : { t: MK.tool, c: MK.col, x0: x, y0: y, x1: x, y1: y }; });
+  c.addEventListener('pointermove', e => { if (!MK || !MK.cur) return; const [x, y] = at(e); if (MK.cur.t === 'draw') MK.cur.pts.push([x, y]); else { MK.cur.x1 = x; MK.cur.y1 = y; } paintMarkup(); });
+  const end = () => { if (!MK || !MK.cur) return; const m = MK.cur, min = Math.max(c.width, c.height) / 40; MK.cur = null;
+    const size = m.t === 'draw' ? m.pts.length * 2 + Math.hypot(m.pts[m.pts.length - 1][0] - m.pts[0][0], m.pts[m.pts.length - 1][1] - m.pts[0][1]) : Math.hypot(m.x1 - m.x0, m.y1 - m.y0);
+    if (size >= min) MK.marks.push(m); else toast('Drag across the photo to draw'); paintMarkup(); markupBar(); };
+  c.addEventListener('pointerup', end); c.addEventListener('pointercancel', end);
+}
+function closeMarkup() { MK = null; $('#mark').hidden = true; $('#mark').innerHTML = ''; }
+
 async function compress(file) {
   let bmp;
   try { bmp = await createImageBitmap(file); } catch (e) {
@@ -450,6 +528,7 @@ const ACT = {
     try { for (const k of ['T', 'G']) { let n = 0; for (const r of S.records.filter(x => x.kind === k).sort((a, b) => a.num - b.num)) { n++; if (r.num !== n) { r.num = n; r.updated = Date.now(); await put('records', r); } } } } catch (e) { return saveFailed(e); }
     S.numArm = false; renderForm(); toast('Records renumbered');
   },
+  async colour() { const ks = Object.keys(COLOUR_MODES); S.survey.colourBy = ks[(ks.indexOf(S.survey.colourBy || 'work') + 1) % ks.length]; try { await put('surveys', S.survey); } catch (e) { saveFailed(e); } render(); },
   async allPhotos() { S.survey.allPhotos = !S.survey.allPhotos; try { await put('surveys', S.survey); } catch (e) { saveFailed(e); } render(); },
   async undo() {
     const u = S.undo; S.undo = null; $('#toast').hidden = true; if (!u || !S.survey || u.rec.surveyId !== S.survey.id) return;
@@ -588,6 +667,23 @@ const ACT = {
       else if (!failed) toast('Dictation has stopped. Nothing was heard.');
     };
     rec.start();
+  },
+  markup(d) { return openMarkup(d.id); },
+  markTool(d) { MK.tool = d.v; markupBar(); },
+  markCol(d) { MK.col = d.v; markupBar(); },
+  markUndo() { MK.marks.pop(); paintMarkup(); markupBar(); },
+  markClear() { MK.marks = []; paintMarkup(); markupBar(); },
+  markCancel() { closeMarkup(); },
+  async markSave() {
+    const { p, marks } = MK, had = (p.marks || []).length;
+    if (!marks.length && !had) return closeMarkup();
+    // The untouched photo is kept, so the drawing can be changed or removed later.
+    const orig = p.orig || p.blob;
+    if (marks.length) { paintMarkup(); p.blob = await new Promise(res => $('#mkc').toBlob(res, 'image/jpeg', 0.8)); p.orig = orig; p.marks = marks; }
+    else { p.blob = orig; delete p.orig; delete p.marks; }
+    try { await put('photos', p); } catch (e) { return saveFailed(e); }
+    const sp = S.photos.find(x => x.id === p.id); if (sp) { URL.revokeObjectURL(sp.url); sp.url = URL.createObjectURL(p.blob); }
+    closeMarkup(); S.dirty = true; if (S.form === 'record') renderForm(); toast(marks.length ? 'Drawing saved on the photo' : 'Drawing removed');
   },
   async delPhoto(d) { await del('photos', d.id); const i = S.photos.findIndex(p => p.id === d.id); if (i >= 0) { URL.revokeObjectURL(S.photos[i].url); S.photos.splice(i, 1); } renderForm(); },
   async delete() {
@@ -731,7 +827,7 @@ function planSheets(recs, max = 45) {
   return [...planSheets(srt.slice(0, m), max), ...planSheets(srt.slice(m), max)];
 }
 function planHTML(recs, W, H, o = {}) {
-  const pts = recs.filter(r => r.lat != null); if (!pts.length) return '<p>No positions recorded.</p>';
+  const pts = recs.filter(r => r.lat != null), cm = (S.survey && S.survey.colourBy) || 'work'; if (!pts.length) return '<p>No positions recorded.</p>';
   const area = (S.survey && S.survey.boundary) || [], all = [...pts.map(r => [r.lat, r.lng]), ...(o.sheet ? [] : area)];
   const span = z => { const q = all.map(p => worldPx(p[0], p[1], z)), xs = q.map(p => p[0]), ys = q.map(p => p[1]); return [Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)]; };
   let z = 19; for (; z > 3; z--) { const [sx, sy] = span(z); if (sx <= W - 140 && sy <= H - 100) break; }
@@ -744,13 +840,13 @@ function planHTML(recs, W, H, o = {}) {
   let h = `<div class="plan" style="width:${W}px;height:${H}px">`;
   for (let tx = Math.floor(left / T); tx * T < left + W; tx++) for (let ty = Math.floor(top / T); ty * T < top + H; ty++)
     h += `<img crossorigin="anonymous" src="${tileUrl(z, tx, ty)}" style="left:${Math.floor(tx * T - left)}px;top:${Math.floor(ty * T - top)}px;width:${Math.ceil(T) + 1}px;height:${Math.ceil(T) + 1}px" alt="">`;
-  const areas = recs.filter(r => r.area && r.area.length > 2).map(r => `<polygon points="${r.area.map(p => { const q = px(p[0], p[1]); return Math.round(q[0] - left) + ',' + Math.round(q[1] - top); }).join(' ')}" fill="${r.work ? '#B8470A' : '#17603A'}" fill-opacity="0.3" stroke="#fff" stroke-width="1.5" stroke-dasharray="4 3"/>`).join('');
+  const areas = recs.filter(r => r.area && r.area.length > 2).map(r => `<polygon points="${r.area.map(p => { const q = px(p[0], p[1]); return Math.round(q[0] - left) + ',' + Math.round(q[1] - top); }).join(' ')}" fill="${pinCol(r, cm)}" fill-opacity="0.3" stroke="#fff" stroke-width="1.5" stroke-dasharray="4 3"/>`).join('');
   if (areas) h += `<svg width="${W}" height="${H}" style="position:absolute;left:0;top:0" aria-hidden="true">${areas}</svg>`;
   if (B.length) h += `<svg width="${W}" height="${H}" style="position:absolute;left:0;top:0" aria-hidden="true"><polygon points="${B.map(p => Math.round(p[0] - left) + ',' + Math.round(p[1] - top)).join(' ')}" fill="none" stroke="#14261C" stroke-width="5"/><polygon points="${B.map(p => Math.round(p[0] - left) + ',' + Math.round(p[1] - top)).join(' ')}" fill="none" stroke="#fff" stroke-width="2.5" stroke-dasharray="8 7"/></svg>`;
   const side = o.rects ? pts.map(() => 'h') : placeLabels(pts.map((r, i) => ({ x: P[i][0] - left, y: P[i][1] - top, text: label(r), pri: r.work ? 1 : 0 })), 7, 6.2, 9, 15, false);
   (o.rects || []).forEach((g, n) => { const q = g.map(r => px(r.lat, r.lng)), x0 = Math.min(...q.map(p => p[0])) - left - 12, y0 = Math.min(...q.map(p => p[1])) - top - 12, x1 = Math.max(...q.map(p => p[0])) - left + 12, y1 = Math.max(...q.map(p => p[1])) - top + 12; h += `<div class="sheetbox" style="left:${Math.round(x0)}px;top:${Math.round(y0)}px;width:${Math.round(x1 - x0)}px;height:${Math.round(y1 - y0)}px"><b>${n + 1}</b></div>`; });
-  pts.forEach((r, i) => { h += `<div class="pin ${r.work ? 'work' : ''} ${side[i]}" style="left:${Math.round(P[i][0] - left)}px;top:${Math.round(P[i][1] - top)}px"><i></i><span>${esc(label(r))}</span></div>`; });
-  return h + '</div><p class="small" style="margin-top:2mm">' + (o.rects ? 'Each numbered box is shown larger on its own plan sheet on the following pages. ' : '') + 'Positions are approximate, placed by the surveyor on the aerial image. Circles are trees and groups with no work; diamonds have work recommended.' + (B.length ? ' The dashed line is the survey area.' : '') + (areas ? ' Shaded shapes are the outlines of groups.' : '') + ' Do not scale. Imagery © Esri, Maxar.</p>';
+  pts.forEach((r, i) => { h += `<div class="pin ${r.work ? 'work' : ''} ${side[i]}" style="--c:${pinCol(r, cm)};left:${Math.round(P[i][0] - left)}px;top:${Math.round(P[i][1] - top)}px"><i></i><span>${esc(label(r))}</span></div>`; });
+  return h + '</div>' + (cm === 'work' ? '' : `<p class="key" style="margin-top:2mm"><b>Colours show ${COLOUR_MODES[cm]}${cm === 'cond' ? ' (the worse of health and structure)' : ''}:</b> ${colourKey(cm, pts)}</p>`) + '<p class="small" style="margin-top:2mm">' + (o.rects ? 'Each numbered box is shown larger on its own plan sheet on the following pages. ' : '') + 'Positions are approximate, placed by the surveyor on the aerial image. Circles are trees and groups with no work; diamonds have work recommended.' + (B.length ? ' The dashed line is the survey area.' : '') + (areas ? ' Shaded shapes are the outlines of groups.' : '') + ' Do not scale. Imagery © Esri, Maxar.</p>';
 }
 async function buildReport(kind) {
   const sv = S.survey, recs = S.records, works = recs.filter(r => r.work).sort((a, b) => PRIORITIES.indexOf(a.work.priority) - PRIORITIES.indexOf(b.work.priority));
@@ -759,7 +855,11 @@ async function buildReport(kind) {
   const photos = await byIndex('photos', 'survey', sv.id), urls = [], byRec = {};
   for (const p of photos) { const u = URL.createObjectURL(p.blob); urls.push(u); (byRec[p.recordId] = byRec[p.recordId] || []).push(u); }
   const count = (arr, f) => { const m = {}; arr.forEach(r => { const k = f(r) || 'Not recorded'; m[k] = (m[k] || 0) + 1; }); return Object.entries(m).sort((a, b) => b[1] - a[1]); };
-  const bars = rows => { const mx = Math.max(1, ...rows.map(r => r[1])); return rows.map(([k, n]) => `<div class="pbar"><span>${esc(k)}</span><div><i style="width:${n / mx * 100}%"></i></div><span>${n}</span></div>`).join(''); };
+  const bars = (rows, cols) => { const mx = Math.max(1, ...rows.map(r => r[1])); return rows.map(([k, n], i) => `<div class="pbar"><span>${esc(k)}</span><div><i style="width:${n / mx * 100}%${cols ? ';background:' + cols[i] : ''}"></i></div><span>${n}</span></div>`).join(''); };
+  // One bar split by condition, so the mix is clear at a glance.
+  const stack = (name, f) => { const seg = [...CONDS.map(c => [c, COND_COL[c], recs.filter(r => r[f] === c).length]), ['Not recorded', GREY, recs.filter(r => !CONDS.includes(r[f])).length]].filter(x => x[2]); return `<div class="pbar"><span>${name}</span><div class="stack">${seg.map(([c, col, n]) => `<i style="flex:${n};background:${col}${c === 'Fair' ? ';color:#000' : ''}">${n}</i>`).join('')}</div><span></span></div>`; };
+  const condKey = [...CONDS.map(c => [c, COND_COL[c]]), ['Not recorded', GREY]].filter(([c]) => recs.some(r => (CONDS.includes(r.phys) ? r.phys : 'Not recorded') === c || (CONDS.includes(r.struct) ? r.struct : 'Not recorded') === c)).map(([c, col]) => `<span class="keyi"><i style="background:${col}"></i>${c}</span>`).join('');
+  const nPoor = recs.filter(r => ['Poor', 'Dead'].includes(worstCond(r))).length, nSoon = works.filter(r => PRIORITIES.indexOf(r.work.priority) >= 0 && PRIORITIES.indexOf(r.work.priority) < 2).length;
   const nT = recs.filter(r => r.kind === 'T').length, nG = recs.length - nT;
   const kv = `<table class="kv"><tr><td>Site</td><td>${esc(sv.site)}${sv.address ? '<br>' + esc(sv.address) : ''}</td></tr><tr><td>Client</td><td>${esc(sv.client)}</td></tr><tr><td>Reference</td><td>${esc(sv.ref)}</td></tr><tr><td>Surveyor</td><td>${esc(sv.surveyor)}${sv.company ? '<br>' + esc(sv.company) : ''}</td></tr>${S.profile && (S.profile.phone || S.profile.email) ? `<tr><td>Contact</td><td>${esc([S.profile.phone, S.profile.email].filter(Boolean).join(' · '))}</td></tr>` : ''}<tr><td>Survey date</td><td>${fmtDate(sv.date)}</td></tr><tr><td>Issue date</td><td>${fmtDate(today())}</td></tr>${dueDate(sv) ? `<tr><td>Next inspection due</td><td>${dueDate(sv)}</td></tr>` : ''}</table>`;
   const P = S.profile || {}, logo = P.logo ? `<img class="logo" src="${P.logo}" alt="">` : '';
@@ -775,8 +875,10 @@ async function buildReport(kind) {
     h = `<section class="pg cover">${logo}<div class="tag">Tree condition survey report</div><h1>${esc(sv.site)}</h1><p>${esc(sv.address)}</p>${kv}<p class="small" style="margin-top:10mm">Signed: ______________________________ &nbsp; ${esc(sv.surveyor)}, ${fmtDate(today())}</p></section>
     <section class="pg"><h2>1 Summary</h2>
       <p>${esc(sv.surveyor || 'The surveyor')} inspected the trees at ${esc(sv.site)} on ${fmtDate(sv.date)}. ${recs.length} record${recs.length === 1 ? ' was' : 's were'} made: ${nT} individual tree${nT === 1 ? '' : 's'} and ${nG} group${nG === 1 ? '' : 's'}. Work is recommended for ${works.length} of them. Details are in section 4.${dueDate(sv) ? ' The trees should be inspected again by ' + dueDate(sv) + ', and sooner after severe weather.' : ''}</p>
-      <h3>Work by priority</h3>${bars(PRIORITIES.map(p => [p, works.filter(r => r.work.priority === p).length]))}
-      <h3>Species</h3>${bars(count(recs, r => r.species).slice(0, 12))}
+      <div class="stats"><div><b>${recs.length}</b>record${recs.length === 1 ? '' : 's'}</div><div><b>${works.length}</b>with work recommended</div><div><b>${nSoon}</b>with work due within 1 month</div><div><b>${nPoor}</b>in poor condition or dead</div></div>
+      <h3>Condition</h3>${stack('Health', 'phys')}${stack('Structure', 'struct')}<p class="key">${condKey}</p>
+      <h3>Work by priority</h3>${bars(PRIORITIES.map(p => [p, works.filter(r => r.work.priority === p).length]), PRI_COL)}
+      <h3>Species</h3>${(() => { const all = count(recs, r => r.species), top = all.slice(0, 8), rest = all.slice(8).reduce((a, x) => a + x[1], 0); return bars(rest ? [...top, ['Other species', rest]] : top); })()}
       <h3>Life stage</h3>${bars(count(recs, r => r.stage))}</section>
     <section class="pg"><h2>2 Introduction</h2>
       ${paras('intro')}
@@ -826,7 +928,8 @@ async function buildReport(kind) {
     // The phone's back button should never throw work away or leave the app by accident.
     history.pushState({ app: 1 }, '');
     window.addEventListener('popstate', () => {
-      if (!$('#sheet').hidden) { history.pushState({ app: 1 }, ''); toast('Use Save or Cancel to leave this screen'); }
+      if (MK) { history.pushState({ app: 1 }, ''); closeMarkup(); }
+      else if (!$('#sheet').hidden) { history.pushState({ app: 1 }, ''); toast('Use Save or Cancel to leave this screen'); }
       else if (S.place) { history.pushState({ app: 1 }, ''); ACT.cancelPlace(); }
       else if (S.survey) { history.pushState({ app: 1 }, ''); ACT.home(); }
     });
